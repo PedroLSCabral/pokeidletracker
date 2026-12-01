@@ -1445,8 +1445,44 @@ function tituloIvs(x) {
   if (!n) return `IVs: ${todos}`;
   return `IVs: ${todos} | nota dos IVs ${nf(1).format(n.nota)}/10 (ataque ${n.lado}): pesa 40% o IV de ataque da espécie, 30% o de SPD e 10% cada HP, DEF e SP.DEF; um IV de ataque ou SPD abaixo de 11 castiga a nota${n.ruins.length ? ' (este tem ' + n.ruins.map((k) => (k === 'speed' ? 'SPD' : 'ataque')).join(' e ') + ' horrível)' : ''}`;
 }
+// Botão "Atualizar loja": pede uma leitura ao robô e acompanha até ela terminar; aí refaz a busca.
+let tLojaPk = null, lojaPkAntes = null, buscouPk = false;
+function textoLojaPk(s) {
+  if (s.lendo) return `lendo a loja agora: ${nf(0).format(s.lendo.vistos || 0)} de ~${nf(0).format(s.lendo.total || 0)} anúncios…`;
+  if (!s.pedido_em) return '';
+  if (s.pedido_em > Date.now() + 60_000) return `leitura marcada para ${fHora.format(s.pedido_em)} (a última começou há menos de 15 min)`;
+  return s.robo_ligado ? 'leitura pedida: o robô começa em até 1 min' : 'leitura pedida: o robô começa quando estiver ligado ao jogo (aba do Idle Deck)';
+}
+async function acompanharLojaPk(pedir = false) {
+  clearTimeout(tLojaPk);
+  let s;
+  try {
+    s = pedir ? await postar('/api/pk/loja/atualizar', {}) : await api('/api/pk/loja');
+  } catch (err) {
+    $('#pkb-loja').textContent = pedir ? 'não deu para pedir: ' + err.message : '';
+    return;
+  }
+  const ocupado = !!(s.lendo || s.pedido_em);
+  if (pedir || (ocupado && lojaPkAntes == null)) lojaPkAntes = s.varredura_ms || 0;
+  $('#pkb-atualizar').disabled = ocupado;
+  $('#pkb-loja').textContent = textoLojaPk(s);
+  if (!ocupado && lojaPkAntes != null && (s.varredura_ms || 0) > lojaPkAntes) {
+    lojaPkAntes = null;
+    $('#pkb-loja').textContent = `loja relida às ${fHora.format(s.varredura_ms)}${s.completa ? '' : ' (leitura incompleta: os anúncios antigos ficaram)'}`;
+    if (buscouPk) buscarPk();
+    return;
+  }
+  if (!ocupado && lojaPkAntes != null) {   // estava lendo e parou sem gravar uma varredura nova
+    lojaPkAntes = null;
+    $('#pkb-loja').textContent = 'a leitura parou no meio (veja o status do robô); dá para pedir de novo';
+    return;
+  }
+  if (ocupado) tLojaPk = setTimeout(acompanharLojaPk, s.lendo ? 5000 : 15000);
+}
+
 async function buscarPk(e) {
   e?.preventDefault();
+  buscouPk = true;
   const moeda = $('#pkb-moeda').value;
   $('#pkb-tabela').innerHTML = '<tr><td class="vazio">procurando…</td></tr>';
   const d = await api('/api/pk/buscar', {
@@ -1976,6 +2012,8 @@ function ligarPokemon() {
   $('#pkb-obj').addEventListener('change', trocarObjetivoPk);
   $('#pkb-tipo').innerHTML = '<option value="">qualquer</option>' + Object.entries(TIPOS_PK).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
   $('#pkb-form').addEventListener('submit', buscarPk);
+  $('#pkb-atualizar').addEventListener('click', () => acompanharLojaPk(true));
+  acompanharLojaPk();
   ligarPvp();
   ligarEvolucao();
   $$('[data-pksub]').forEach((b) => b.addEventListener('click', () => mostrarSubPk(b.dataset.pksub)));

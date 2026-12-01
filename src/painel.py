@@ -26,7 +26,7 @@ import caminhos  # noqa: E402
 import notificar  # noqa: E402
 from analise import pokemon as analise_pokemon  # noqa: E402
 from analise import arena, caca, evolucao, precificar, prey, pvp, sinais, venda  # noqa: E402
-from coleta import coletor, importer  # noqa: E402
+from coleta import coletor, importer, lojapk  # noqa: E402
 
 HOST, PORT = "127.0.0.1", 8770
 WEB = caminhos.WEB
@@ -796,6 +796,14 @@ def api_evolucao_pvp(con, q: dict) -> dict:
     return arena.avaliar(con, r, q.get("nick", "")[:20], q.get("faixa", "")[:12], q.get("forcar") == "1", m)
 
 
+def _agora_robo() -> dict:
+    """O que o robô publicou em data/robo_agora.json (fase e progresso da loja); {} se não deu para ler."""
+    try:
+        return json.loads(caminhos.AGORA_ROBO.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
 def api_status(con) -> dict:
     st = coletor.status(con)
     st["vendas_com_ms"] = con.execute("SELECT COUNT(*) FROM trades WHERE ts_ms IS NOT NULL").fetchone()[0]
@@ -879,6 +887,8 @@ class Handler(BaseHTTPRequestHandler):
                         nivel_treinador=int(num("treinador")) or None, transferir=extra.get("transferir", 0),
                         coins_por_gema=extra.get("coins_por_gema"))
                         | {"objetivos": analise_pokemon.OBJETIVOS, "aviso_pvp": extra.get("aviso_pvp")})
+                if url.path == "/api/pk/loja":
+                    return self._json(lojapk.situacao(con, _agora_robo()))
                 if url.path == "/api/pk/especies":
                     return self._json({"especies": evolucao.especies()})
                 if url.path == "/api/pk/evolucao/pvp":
@@ -913,7 +923,9 @@ class Handler(BaseHTTPRequestHandler):
                  "/api/regras/apagar": lambda c, b: post_regra_acao(c, b, "apagar"),
                  "/api/regras/alternar": lambda c, b: post_regra_acao(c, b, "alternar"),
                  "/api/alertas/testar": post_testar,
-                 "/api/prey": post_prey}
+                 "/api/prey": post_prey,
+
+                 "/api/pk/loja/atualizar": lambda c, b: lojapk.pedir_leitura(c, _agora_robo())}
         fn = rotas.get(urlparse(self.path).path)
         if not fn:
             return self._json({"erro": "rota desconhecida"}, 404)

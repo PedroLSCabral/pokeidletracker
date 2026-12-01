@@ -254,6 +254,7 @@ colunas novas entram com `ALTER TABLE` dentro de `importer.connect()`.
 | `vitrine_poda_em` | robo.tarefas_locais | Última poda da vitrine |
 | `itens_em` | receber_itens | Último `items.json` baixado |
 | `pokemon_em` / `pokemon_tentativa_em` | varrer_loja_pokemon | Última varredura completa e última tentativa (uma tentativa que falha espera 30 min) |
+| `pokemon_pedido_em` | lojapk.pedir_leitura (botão "Atualizar loja") | Pedido de varredura fora da agenda; vale enquanto for mais novo que `pokemon_tentativa_em` |
 | `pvp_meta_em` | robo.tarefas_locais | Última pré-carga do PvP |
 | `catalogo_jogo_em` | robo.tarefas_locais | Último catálogo de espécies do jogo baixado (para o XP/h) |
 
@@ -342,6 +343,7 @@ Todas as rotas GET aceitam `moeda=gems|coins` (o padrão é gems).
 | `GET /api/alertas/novos?desde=ms` | `api_alertas_novos` | Alertas gravados depois de `desde` (para o som) |
 | `GET /api/pokemon?busca=&shiny=&limite=` | `api_pokemon` | Vendas recentes de Pokémon |
 | `GET /api/pk/buscar?orcamento=&objetivo=&especie=&tipo=&pmin=&nivel=&nota=&shiny=&treinador=&pvp_nick=&pvp_faixa=&transferir=` | `pokemon.buscar` (+ `pvp.pesos_especies` se `objetivo` é `pvp` ou `ponte`; + `venda.cambio` se `ponte`) | Anúncios da loja ordenados pelo objetivo, com o XP/h de cada um (`xp_h`, `xp_hunt`) para o nível de treinador `treinador`. Com `objetivo=ponte`, traz `ponte` (piso, teto e, com `transferir` em gemas, a comissão, quanto recebe e o custo total) e `aviso_pvp` se o Tracker falhou |
+| `GET /api/pk/loja` | `lojapk.situacao` (+ `data/robo_agora.json`) | Estado da loja: `varredura_ms`, `anuncios`, `completa`, `lendo` (progresso da leitura em andamento), `pedido_em` (quando a leitura pedida começa) e `robo_ligado` |
 | `GET /api/pk/padroes?dias=` | `pokemon.padroes` | Padrões do mercado de Pokémon |
 | `GET /api/pk/evolucao?anuncio=` ou `?especie=&nivel=&qualidade=&potencia=&shiny=&hp=&atk=&def=&spAtk=&spDef=&speed=` (+ `&treinador=&alvo=&valor_hora=`; da ficha colada também `especie_id`, `st_<stat>`, `nota`, `poder`, `refino`) | `api_evolucao` → `evolucao.analisar` (trilha esticada até `precificar.horizonte`) + `precificar.precificar` | Um Pokémon (anúncio da loja ou ficha digitada) agora e em cada evolução final: nota projetada, stats, ⚔, XP/h, trilha nível a nível com o tempo e o preço justo. Em `precificacao`: os preços de venda de agora e, por evolução final (ou `subir`, se já é a última forma), o valor em cada nível e o melhor ponto para vender |
 | `GET /api/pk/evolucao/pvp?` (a mesma ficha de `/api/pk/evolucao`, + `&treinador=&nick=&faixa=&forcar=`) | `api_evolucao_pvp` → `evolucao.analisar` (alvo Nv 150 se o Pokémon está abaixo) + `arena.avaliar` | Vale evoluir para o PvP: a forma de agora e cada evolução final com o ⚔ do PvP, a nota de PvP para o seu time (`pvp._pontuar`), a taxa no meta, os duelos contra as suas ameaças, o tempo até poder levar ao ranqueado, os anúncios dela já pronta e o `veredito` (`vale`, `melhora_fora`, `igual`, `nao`); `melhor` é o índice do melhor caminho. Sem `nick`, só o meta da faixa (padrão `alto`) |
@@ -352,6 +354,7 @@ Todas as rotas GET aceitam `moeda=gems|coins` (o padrão é gems).
 | `POST /api/regras/apagar`, `/api/regras/alternar` | `post_regra_acao` | {id} |
 | `POST /api/alertas/testar` | `post_testar` | Manda uma notificação de teste |
 | `POST /api/prey` | `post_prey` → `prey.recomendar` (sem banco) | {pokemon: {speciesId, level, stats, ivs, tipos, nome}, treinador, huntSlug, cartelas: [{lista, pk, bonus, est} ou null]}. Devolve `melhor` (a melhor hunt sem Prey), `atual` (a hunt de agora, com o Prey já escolhido) e, por cartela, as 9 opções com a melhor hunt de cada uma, o XP/h com o bônus, `ganho` (sobre a melhor hunt sem esta cartela), `ganho_bonus`, `recomendado`, `vale` e `nota` |
+| `POST /api/pk/loja/atualizar` | `lojapk.pedir_leitura` | Botão "Atualizar loja": pede ao robô uma varredura agora (no máximo uma a cada 15 min do começo da última). Devolve o mesmo que `GET /api/pk/loja` |
 
 ---
 
@@ -397,10 +400,12 @@ Constantes de caminho: `SRC`, `RAIZ`, `CONFIG`, `DADOS`, `BANCO`, `LOG_ROBO`, `A
   - `ULTIMA_PAGINA`: 200;
   - `PASSADAS`: gemas e coins, do mais barato e do mais caro;
   - `FILTRO_TUDO`: o filtro neutro de `market.listar`;
-  - `MOEDA`: orb vira gems e gold vira coins.
+  - `MOEDA`: orb vira gems e gold vira coins;
+  - `PEDIDO_MIN_MS`: 15 min, o intervalo mínimo entre o começo de uma varredura e uma pedida pelo painel.
 - **`preparar(con)`** cria as tabelas.
 - **`gravar(con, linhas, t0)`** faz upsert dos anúncios.
 - **`finalizar(con, t0, n, completa)`** registra a varredura. Se ela foi completa, marca como inativo o que não foi visto.
+- **Leitura pedida pelo painel** (botão "Atualizar loja"): `pedir_leitura(con, robo)` grava `pokemon_pedido_em` (se não há leitura andando nem pedido em aberto); `pedido_pendente(con)` diz quando ela pode começar (0 se já começou uma varredura depois do pedido), e o `robo.proximos_horarios` e o `mini.proximos` usam isso para adiantar a loja; `situacao(con, robo)` monta o estado para o painel.
 
 ### `analise/sinais.py` (Fase 3)
 - **`calcular(con, moeda)`** devolve, por item:
@@ -551,7 +556,7 @@ Constantes de caminho: `SRC`, `RAIZ`, `CONFIG`, `DADOS`, `BANCO`, `LOG_ROBO`, `A
   - **sinais:** `carregarSinais`, `desenharSinais`, `ligarSinais`; `postar()` para os POST;
   - **aviso sonoro:** `checarAlertasNovos` (polling), `tocar` (WebAudio), `mostrarAviso`;
   - **PvP:** `analisarPvp(e, forcar)` (o botão `#pvp-forcar` manda `forcar=1`), `desenharPvp`, `ligarPvp`, `haQuanto`. O nick fica no `localStorage` (`pvp_nick`);
-  - **pokémon:** `mostrarSubPk`, `buscarPk`, `carregarPadroesPk`, `carregarPokemon`, `ligarPokemon`;
+  - **pokémon:** `mostrarSubPk`, `buscarPk`, `carregarPadroesPk`, `carregarPokemon`, `ligarPokemon`; o botão `#pkb-atualizar` ("Atualizar loja") chama `acompanharLojaPk(true)`, que pede a leitura, mostra o progresso em `#pkb-loja` (consulta `/api/pk/loja` a cada 5 s lendo, 15 s esperando) e refaz a busca quando a varredura nova é gravada;
   - **análise com evolução:** `lerFichaJogo` (lê a ficha que o jogo copia, "# Nome — ficha do PokeIdle": espécie com o número, shiny, nível, potência, qualidade, nota, poder e a tabela de stats; um "+N" na coluna da base marca refino) e `colarFicha` (preenche o formulário e analisa, mandando os stats da ficha em `st_*`; mexer no formulário descarta a ficha colada, `fichaColada`), `fichaSimulada` (o botão **Copiar ficha simulada** de cada evolução final, `[data-copiar-ficha]`: a ficha da forma final no nível do campo ao lado, `[data-nivel-ficha]`, montada na página por `formaNoNivel` com os `fatores` e o `score` que a análise devolve, no mesmo modelo que o jogo copia, com `percentilQualidade` do jogo; `lerFichaJogo` lê de volta), `carregarEspeciesPk` (o `datalist` das espécies, carregado ao abrir a sub-aba), `analisarEvolucao(e, anuncio)`, `desenharEvolucao`, `ligarEvolucao`. A precificação (`precificacao` da mesma resposta) entra por `htmlPrecosVenda` (rápido/normal/paciente por moeda, com a concorrência) e `htmlVale` (o veredito e a tabela do valor em cada nível, com a linha do melhor ponto em `.pkv-melhor`); o campo **Sua hora vale** (`#pke-hora`, lembrado em `pk_valor_hora`) manda `valor_hora`. O botão `[data-evoluir]` de cada linha da busca abre a sub-aba com a ficha do anúncio e a copia para o formulário. Depois de desenhar, `carregarPvpEvolucao` pede `/api/pk/evolucao/pvp` com o `pvp_nick` salvo e preenche a caixa `#pke-pvp` ("Vale evoluir para o PvP?", `htmlPvpEvolucao`, com o botão Atualizar que manda `forcar=1`); `pedidoPvpEvol` descarta respostas de uma análise antiga;
   - **status e navegação:** `carregarStatus`, `mostrarAba`, `ligar()` (liga todos os eventos) e `iniciar()` (carga inicial e os timers de 1 e 5 min).
 - **Regras da página:**
@@ -599,7 +604,7 @@ robô atualiza o token sozinho quando o jogo manda `sessao.renovada`.
 | Export de vendas | o que o jogo mandar (`esperaMs`), ~1 h + 30 s | coletor |
 | Vitrine | a cada 1 min | `coletor.VITRINE_A_CADA_MS` |
 | Poda da vitrine | a cada 1 h; detalhe por 3 dias, depois 1 a cada 15 min | robo / coletor |
-| Loja de Pokémon | a cada 3 h, 1 s entre páginas, tentativa que falha espera 30 min | lojapk / robo |
+| Loja de Pokémon | a cada 3 h, 1 s entre páginas, tentativa que falha espera 30 min; o "Atualizar loja" adianta, no máximo uma a cada 15 min | lojapk / robo |
 | Nomes de itens | 1 vez por dia | `coletor.ITENS_A_CADA_MS` |
 | Pré-carga do PvP | a cada 6 h | `robo.PVP_META_A_CADA_MS` |
 | Catálogo de espécies do jogo (XP/h) | 1 vez por dia, 1 s entre arquivos; falhou, tenta em 1 h | `robo.CATALOGO_A_CADA_MS` |

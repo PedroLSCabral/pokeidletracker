@@ -174,8 +174,10 @@ def proximos_horarios(con) -> dict[str, float]:
         "vitrine": coletor.get(con, "vitrine_em") + coletor.VITRINE_A_CADA_MS,
         "itens": coletor.get(con, "itens_em") + coletor.ITENS_A_CADA_MS,
         # Varredura que falhou no meio só tenta de novo 30 min depois (não repete a leitura pesada).
-        "pokemon": max(coletor.get(con, "pokemon_em") + lojapk.INTERVALO_MS,
-                       coletor.get(con, "pokemon_tentativa_em") + 30 * 60_000),
+        "pokemon": min(max(coletor.get(con, "pokemon_em") + lojapk.INTERVALO_MS,
+                           coletor.get(con, "pokemon_tentativa_em") + 30 * 60_000),
+                       # O botão "Atualizar loja" do painel adianta a varredura (respeitando PEDIDO_MIN_MS).
+                       lojapk.pedido_pendente(con) or float("inf")),
     }
 
 

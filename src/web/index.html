@@ -161,11 +161,13 @@
           <label class="check"><input type="checkbox" id="pkb-shiny"> só shiny</label>
           <label class="hidden" id="pkb-transf-rot" title="O preço absurdo em gemas do anúncio: o saldo que a outra conta vai mandar">Quanto vou transferir (gemas) <input id="pkb-transf" class="campo" type="number" min="1" step="1" placeholder="ex.: 310"></label>
           <button class="btn-primario" type="submit">Procurar</button>
+          <button class="chip" type="button" id="pkb-atualizar" title="Pede ao robô uma leitura da loja inteira agora, sem esperar as 3 h (tira da lista o que já foi vendido). Leva uns 5 min; quando acaba, a busca roda de novo sozinha.">Atualizar loja</button>
         </form>
+        <p class="aviso" id="pkb-loja"></p>
         <p class="explica" id="pkb-explica">O <b>preço justo</b> de cada anúncio vem das vendas parecidas dos últimos 14 dias (mesma espécie, mesmo shiny, potência/nota/IV/qualidade/nível mais próximos). <b>Desconto</b> = quanto o anúncio está abaixo disso.</p>
         <p class="explica hidden" id="pkb-ponte"></p>
         <div class="tabela-wrap" style="max-height:640px"><table class="tabela" id="pkb-tabela"></table></div>
-        <p class="aviso">A loja é lida a cada 3 h: um anúncio da lista pode já ter sido vendido. Para comprar, procure a espécie no Mercado do jogo e confira o vendedor e o preço. Revenda líquida = preço justo − taxa progressiva do jogo (− diária de 100 mil coins, se em coins).</p>
+        <p class="aviso">A loja é lida a cada 3 h: um anúncio da lista pode já ter sido vendido (o <b>Atualizar loja</b> lê de novo na hora, no máximo uma vez a cada 15 min). Para comprar, procure a espécie no Mercado do jogo e confira o vendedor e o preço. Revenda líquida = preço justo − taxa progressiva do jogo (− diária de 100 mil coins, se em coins).</p>
       </div>
     </div>
 

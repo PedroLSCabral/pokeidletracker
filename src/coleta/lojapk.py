@@ -6,9 +6,13 @@ preço e o horário atualizados, e anúncio que sumiu (vendido, cancelado ou ven
 from __future__ import annotations
 
 import json
+import time
 
 INTERVALO_MS = 3 * 3600_000       # uma varredura completa a cada 3 h
 PAUSA_ENTRE_PAGINAS_S = 1.0       # ~270 páginas → ~5 min por varredura, leve para o servidor
+# Botão "Atualizar loja" do painel: pede uma varredura fora da agenda, mas nunca antes de 15 min do
+# começo da última (a leitura inteira são ~270 páginas; cliques seguidos não podem pesar no servidor).
+PEDIDO_MIN_MS = 15 * 60_000
 ULTIMA_PAGINA = 200               # o servidor não passa da página 200 (pedir 240 devolve a 200 de novo)
 # Por isso a varredura vai moeda por moeda e, se uma moeda passar de ~4.800 anúncios, lê também do
 # mais caro para o mais barato até encontrar o que já viu.
@@ -106,3 +110,54 @@ def finalizar(con, t0: int, total_visto: int, completa: bool) -> None:
         if completa:
             con.execute("UPDATE pk_anuncios SET ativo=0, sumiu_ms=? WHERE ativo=1 AND visto_ms < ?", (t0, t0))
         con.execute("INSERT OR REPLACE INTO pk_varreduras VALUES (?,?,?)", (t0, total_visto, int(completa)))
+
+
+# ---------------------------------------------------------------- leitura pedida pelo painel
+# O painel grava `pokemon_pedido_em` na tabela `coleta`; o robô vê na próxima volta (no máximo ~1 min,
+# a vitrine o acorda a cada minuto) e faz a varredura. A agenda de 3 h continua contando da última.
+
+def _get(con, chave: str) -> int:
+    r = con.execute("SELECT valor FROM coleta WHERE chave = ?", (chave,)).fetchone()
+    return int(r[0]) if r and r[0] is not None else 0
+
+
+def pedido_pendente(con) -> int:
+    """Quando (ms) a varredura pedida pelo painel pode começar, ou 0 se não há pedido em aberto."""
+    pedido, tentativa = _get(con, "pokemon_pedido_em"), _get(con, "pokemon_tentativa_em")
+    if pedido <= tentativa:   # já começou uma varredura depois do pedido
+        return 0
+    return max(pedido, tentativa + PEDIDO_MIN_MS)
+
+
+def pedir_leitura(con, robo: dict | None = None) -> dict:
+    """Pede ao robô uma varredura da loja agora. Responde quando ela pode começar."""
+    t = int(time.time() * 1000)
+    # Com uma leitura já andando, ou um pedido em aberto, não pede outra: só mostra o estado.
+    if not situacao(con, robo)["lendo"] and not pedido_pendente(con):
+        with con:
+            con.execute("INSERT INTO coleta (chave, valor) VALUES ('pokemon_pedido_em', ?) "
+                        "ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor", (str(t),))
+    return situacao(con, robo)
+
+
+def situacao(con, robo: dict | None = None) -> dict:
+    """O estado da loja para o painel: última varredura, pedido em aberto e o progresso da leitura
+    (de `robo`, o conteúdo de data/robo_agora.json)."""
+    preparar(con)
+    t = int(time.time() * 1000)
+    ultima = con.execute("SELECT snap_ms, anuncios, completa FROM pk_varreduras ORDER BY snap_ms DESC LIMIT 1").fetchone()
+    robo = robo or {}
+    # O arquivo do robô só vale se foi escrito há pouco (um robô parado deixa a última fase lá).
+    vivo = t - int(robo.get("atualizado_ms") or 0) < 5 * 60_000
+    lendo = robo.get("loja") if vivo and robo.get("fase") == "loja" else None
+    pendente = pedido_pendente(con)
+    return {
+        "varredura_ms": ultima[0] if ultima else None,
+        "anuncios": ultima[1] if ultima else None,
+        "completa": bool(ultima[2]) if ultima else None,
+        "lendo": lendo and {k: lendo.get(k) for k in ("inicio_ms", "vistos", "total", "passada")},
+        "pedido_em": pendente or None,
+        # Ligado ao jogo: numa tarefa ou esperando a próxima ("desconectado, esperando…" não conta).
+        "robo_ligado": vivo and (robo.get("fase") in ("export", "vitrine", "loja", "alertas")
+                                 or str(robo.get("detalhe") or "").startswith("conectado")),
+    }

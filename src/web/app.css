@@ -507,3 +507,4 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--rx-rosa); outlin
 .grafico g.col.ativo rect { filter: brightness(1.35); }
 .tooltip .faixas-tip { margin: 2px 0 2px 2px; }
 .tooltip .faixas-tip .sw { width: 8px; height: 8px; }
+#pkb-loja:empty { display: none; }

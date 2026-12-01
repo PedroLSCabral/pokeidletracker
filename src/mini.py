@@ -79,7 +79,8 @@ def proximos() -> dict[str, float]:
         return {
             "vitrine": g("vitrine_em") + coletor.VITRINE_A_CADA_MS,
             "export": max(g("export_liberado_em"), g("export_trava_ate")),
-            "pokemon": max(g("pokemon_em") + lojapk.INTERVALO_MS, g("pokemon_tentativa_em") + 30 * 60_000),
+            "pokemon": min(max(g("pokemon_em") + lojapk.INTERVALO_MS, g("pokemon_tentativa_em") + 30 * 60_000),
+                           lojapk.pedido_pendente(con) or float("inf")),   # "Atualizar loja" do painel
         }
     except sqlite3.Error:
         return {}
