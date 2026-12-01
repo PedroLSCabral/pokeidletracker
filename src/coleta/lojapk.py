@@ -19,8 +19,10 @@ PEDIDO_MIN_MS = 15 * 60_000
 VALIDADE_MS = 24 * 3600_000
 ULTIMA_PAGINA = 200               # o servidor não passa da página 200 (pedir 240 devolve a 200 de novo)
 # Por isso a varredura vai moeda por moeda e, se uma moeda passar de ~4.800 anúncios, lê também do
-# mais caro para o mais barato até encontrar o que já viu.
-PASSADAS = [("orb", "baratos"), ("orb", "caros"), ("gold", "baratos"), ("gold", "caros")]
+# mais caro para o mais barato até encontrar o que já viu. As duas passadas alcançam ~9.600; uma moeda
+# maior que CABE_SEM_FATIAR é lida em fatias de potência (cada fatia com as duas passadas).
+CABE_SEM_FATIAR = 9000
+POTENCIAS = (1, 2, 3, 4, 5)
 
 # Os mesmos campos que a tela do jogo manda, todos "sem filtro".
 FILTRO_TUDO = dict(
@@ -108,15 +110,15 @@ def gravar(con, anuncios: list[dict], t0: int, completa: bool = False) -> int:
     return len(linhas)
 
 
-def finalizar(con, t0: int, total_visto: int, completa: bool, faixas: dict | None = None) -> int:
+def finalizar(con, t0: int, total_visto: int, completa: bool, regioes: list[dict] | None = None) -> int:
     """Registra a varredura e marca como inativo o que saiu da loja. Devolve quantos saíram.
 
-    Completa: tudo o que não foi visto saiu. Incompleta (uma moeda com mais anúncios do que as duas
-    passadas alcançam, ~9.600): por moeda, só o que não foi visto dentro das faixas de preço lidas
-    inteiras (`faixas[moeda]`: `ate` = abaixo desse preço, da passada do mais barato; `desde` =
-    acima desse, da do mais caro). O preço exato da borda fica de fora (pode ter empate na página
-    seguinte). Em qualquer caso, anúncio vencido (`expira_ms` no passado) ou sem ser visto há mais
-    de `VALIDADE_MS` sai da lista."""
+    Completa: tudo o que não foi visto saiu. Incompleta: só o que não foi visto dentro das regiões
+    lidas inteiras. Cada região é uma moeda (e, na leitura em fatias, uma `potencia`) com a faixa de
+    preço coberta: `ate` (abaixo desse preço, da passada do mais barato; infinito = a região inteira)
+    e `desde` (acima desse, da do mais caro). O preço exato da borda fica de fora (pode ter empate na
+    página seguinte). Em qualquer caso, anúncio vencido (`expira_ms` no passado) ou sem ser visto há
+    mais de `VALIDADE_MS` sai da lista."""
     preparar(con)
     sumiram = 0
     with con:
@@ -124,17 +126,20 @@ def finalizar(con, t0: int, total_visto: int, completa: bool, faixas: dict | Non
             sumiram += con.execute("UPDATE pk_anuncios SET ativo=0, sumiu_ms=? WHERE ativo=1 AND visto_ms < ?",
                                    (t0, t0)).rowcount
         else:
-            for moeda, f in (faixas or {}).items():
-                ate, desde = f.get("ate"), f.get("desde")
-                if ate == float("inf"):   # a passada do mais barato leu a moeda inteira
-                    cond, args = "1", ()
+            for r in regioes or []:
+                ate, desde = r.get("ate"), r.get("desde")
+                if ate == float("inf"):
+                    faixa, args = "1", ()
                 else:
-                    cond = " OR ".join(c for c, v in (("preco < ?", ate), ("preco > ?", desde)) if v is not None)
-                    args = tuple(v for v in (ate, desde) if v is not None)
-                if not cond:
-                    continue
+                    partes = [(c, v) for c, v in (("preco < ?", ate), ("preco > ?", desde)) if v is not None]
+                    if not partes:
+                        continue
+                    faixa, args = " OR ".join(c for c, _ in partes), tuple(v for _, v in partes)
+                onde, mais = "moeda = ?", (r["moeda"],)
+                if r.get("potencia") is not None:
+                    onde, mais = onde + " AND potencia = ?", mais + (r["potencia"],)
                 sumiram += con.execute(f"UPDATE pk_anuncios SET ativo=0, sumiu_ms=? WHERE ativo=1 AND visto_ms < ? "
-                                       f"AND moeda = ? AND ({cond})", (t0, t0, moeda, *args)).rowcount
+                                       f"AND {onde} AND ({faixa})", (t0, t0, *mais, *args)).rowcount
         # expira_ms vem em ms do jogo; o filtro > 1e12 descarta um valor em outra unidade.
         sumiram += con.execute("UPDATE pk_anuncios SET ativo=0, sumiu_ms=? WHERE ativo=1 AND visto_ms < ? "
                                "AND ((expira_ms > 1000000000000 AND expira_ms < ?) OR visto_ms < ?)",

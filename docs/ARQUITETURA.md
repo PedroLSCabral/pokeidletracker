@@ -79,6 +79,7 @@ pokeidletracker/
 ├─ testes/
 │  ├─ teste_robo_sessao.py  robô contra um jogo falso (sessão, queda, vitrine, poda)
 │  ├─ teste_robo_extensao.py robô contra uma aba falsa da extensão (Origin, 4002, queda, troca automática)
+│  ├─ teste_loja_pokemon.py  varredura da loja contra uma loja falsa (fatias, vendidos, filtro ignorado, pedido do painel)
 │  ├─ teste_extensao_xp.js  contas da extensao-xp/ e, com --tela, a janelinha numa aba falsa do jogo
 │  ├─ teste_prey.py         o Prey no motor de caça e a recomendação (com os dados de data/jogo/)
 │  └─ teste_extensao_prey.js a janelinha da extensao-prey/ numa aba falsa do jogo, com um painel de teste
@@ -398,14 +399,14 @@ Constantes de caminho: `SRC`, `RAIZ`, `CONFIG`, `DADOS`, `BANCO`, `LOG_ROBO`, `A
   - `INTERVALO_MS`: 3 h entre varreduras;
   - `PAUSA_ENTRE_PAGINAS_S`: 1 s;
   - `ULTIMA_PAGINA`: 200;
-  - `PASSADAS`: gemas e coins, do mais barato e do mais caro;
+  - `CABE_SEM_FATIAR` (9.000) e `POTENCIAS` (1 a 5): uma moeda maior que isso é lida em fatias de potência (`potenciaMin`/`potenciaMax`), cada uma do mais barato e, se faltar, do mais caro;
   - `FILTRO_TUDO`: o filtro neutro de `market.listar`;
   - `MOEDA`: orb vira gems e gold vira coins;
   - `VALIDADE_MS`: 24 h sem ser visto e o anúncio sai da lista;
   - `PEDIDO_MIN_MS`: 15 min, o intervalo mínimo entre o começo de uma varredura e uma pedida pelo painel.
 - **`preparar(con)`** cria as tabelas.
 - **`gravar(con, linhas, t0)`** faz upsert dos anúncios.
-- **`finalizar(con, t0, n, completa, faixas)`** registra a varredura e devolve quantos anúncios saíram. Completa: marca como inativo o que não foi visto. Incompleta (uma moeda com mais de ~9.600 anúncios, que as duas passadas não alcançam): por moeda, marca o que não foi visto dentro das faixas de preço lidas inteiras (`faixas[moeda]`: abaixo do `ate` da passada do mais barato, acima do `desde` da do mais caro; o preço da borda fica). Sempre: vencido (`expira_ms`) ou sem ser visto há mais de `VALIDADE_MS` (24 h, o meio dos preços que nenhuma passada relê) vira inativo.
+- **`finalizar(con, t0, n, completa, regioes)`** registra a varredura e devolve quantos anúncios saíram. Completa: marca como inativo o que não foi visto. Incompleta: marca o que não foi visto dentro das regiões lidas inteiras (cada uma é uma moeda e, na leitura em fatias, uma `potencia`; com `ate` = infinito a região inteira, senão abaixo do `ate` da passada do mais barato e acima do `desde` da do mais caro; o preço da borda fica). Sempre: vencido (`expira_ms`) ou sem ser visto há mais de `VALIDADE_MS` (24 h, rede de segurança para o que nenhuma passada relê) vira inativo.
 - **Leitura pedida pelo painel** (botão "Atualizar loja"): `pedir_leitura(con, robo)` grava `pokemon_pedido_em` (se não há leitura andando nem pedido em aberto); `pedido_pendente(con)` diz quando ela pode começar (0 se já começou uma varredura depois do pedido), e o `robo.proximos_horarios` e o `mini.proximos` usam isso para adiantar a loja; `situacao(con, robo)` monta o estado para o painel.
 
 ### `analise/sinais.py` (Fase 3)
@@ -663,6 +664,7 @@ robô atualiza o token sozinho quando o jogo manda `sessao.renovada`.
 ## 14. Testes e verificação
 
 - **`python testes/teste_robo_sessao.py`:** o robô contra um jogo falso local, numa pasta temporária. Não toca no jogo nem no banco real.
+- **`python testes/teste_loja_pokemon.py`:** a varredura da loja de Pokémon contra uma loja falsa (teto de páginas menor): leitura em fatias de potência, vendidos que viram inativos, o jogo ignorando o filtro (só as faixas lidas inteiras são conferidas) e o pedido do botão "Atualizar loja".
 - **`python testes/teste_robo_extensao.py`:** o robô no modo extensão contra uma aba falsa (porta 8796): Origin recusado, `4002` para a segunda aba, queda e volta, e a troca automática da conta para a extensão.
 - **`node testes/teste_extensao_xp.js [--tela]`:** as contas da `extensao-xp/` (curva, ritmo, projeção com bônus que acabam e Atrasados); com `--tela`, a janelinha num Chromium com o socket do jogo falso (ritmo medido, ligar e desligar bônus, alvo, tabela, Pokémon ativo, e que nada é enviado).
 - **`python testes/teste_prey.py`:** o Prey no motor (cada bônus, quem mata de um golpe, espécie de fora) e a recomendação (ordem, referência com a outra cartela, captura, bloqueada pelo nível). Usa `data/jogo/`; sem os dados, pula.
@@ -707,7 +709,7 @@ Os módulos `shared/` do jogo são públicos (por exemplo, `https://pokeidle.io/
 - **`pythonw` não tem stdout:** os filhos da bandeja têm a saída redirecionada para arquivos. Não use `print` esperando um console.
 - **Dois mercados no mesmo item:** pedras são vendidas em lote a 2 gemas por unidade e avulsas a dezenas ou centenas de gemas. Sempre filtre outliers (mediana ×/÷ 4) antes de comparar preços.
 - **Coleta curta:** tendências e "melhor horário" ficam pouco confiáveis nos primeiros dias, e a interface mostra a confiança. A média de 7 dias do jogo (`vitrine.media7_*`) ajuda nesse começo.
-- **O teto da loja de Pokémon é a página 200:** por isso a varredura faz as passadas do mais barato e do mais caro.
+- **O teto da loja de Pokémon é a página 200:** por isso a varredura faz as passadas do mais barato e do mais caro, e uma moeda com mais de ~9.600 anúncios (desde 27/11/2026) é lida em fatias de potência. Antes das fatias, nenhuma varredura fechava completa e os vendidos se acumulavam como ativos. Se o jogo deixar de respeitar o filtro de potência (a 1ª página da fatia P1 vem com o total da moeda), a leitura volta às duas passadas e o log avisa.
 - **O export vem atrasado:** uma venda pode chegar ao banco até ~1 h depois de acontecer. Contagens das últimas horas sobem com o tempo.
 - **Idle Deck:** as contas de caça do dono rodam lá (é um app fechado, Electron). O projeto não joga por essas contas: a extensão só lê o mercado por uma delas, e o PvP lê só o Tracker público. O Idle Deck carrega uma cópia da extensão: sem *Recarregar da pasta*, a versão nova não vale. Se o service worker dele for encerrado, a aba religa em 2 s e o robô começa uma sessão nova (uma varredura da loja no meio é retomada 30 min depois).
 - **Dados do XP/h:** a busca mostra "sem os dados do jogo ainda" até o robô entrar uma vez (hunts) e baixar o catálogo. Se o jogo mudar o formato do `welcome` ou da planilha de golpes, compare com `data/jogo/welcome-esqueleto.json` e com a contagem de `ler_planilhas` (26 tabelas, ~1.100 espécies e ~90 megas em 11/2026). O `ritmo.json` vem da calculadora (outro site): se ela mudar o formato, `baixar_ritmo` falha, o robô avisa no log e fica o arquivo anterior.

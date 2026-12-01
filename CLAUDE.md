@@ -53,7 +53,7 @@ revenda, alertas, botão vender, Pokémon e PvP. A bandeja do Windows mantém os
 - **Tudo:** `iniciar.bat`. A pokébola aparece na bandeja: duplo clique abre o painel, um clique abre o status, o botão direito abre o menu.
 - **Religar depois de mudar Python:** use o menu da bandeja ou mate o processo `src\robo.py`/`src\painel.py`; a bandeja religa em ~30 s. Mudou `bandeja.py`, `menu_bandeja.py` ou `tema.py`? Use Sair no menu e ligue de novo. Mudanças em `src/web/` só pedem recarregar a página.
 - **Painel de teste sem mexer no que está rodando:** `python src/painel.py --porta 8771` (já está em `.claude/launch.json`).
-- **Robô sem tocar no jogo:** `python testes/teste_robo_sessao.py` (jogo falso, banco temporário) e `python testes/teste_robo_extensao.py` (aba falsa da extensão).
+- **Robô sem tocar no jogo:** `python testes/teste_robo_sessao.py` (jogo falso, banco temporário) e `python testes/teste_robo_extensao.py` (aba falsa da extensão). Loja de Pokémon: `python testes/teste_loja_pokemon.py`.
 - **Extensão Ritmo de XP:** `node testes/teste_extensao_xp.js --tela`.
 - **Prey:** `python testes/teste_prey.py` e `node testes/teste_extensao_prey.js` (sobe um painel de teste sozinho).
 - **Extensão:** `node --check extensao/*.js`. Depois de mudar a pasta, ela só vale no Idle Deck com *Recarregar da pasta* (ele guarda uma cópia).

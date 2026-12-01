@@ -540,9 +540,10 @@ async def varrer_loja_pokemon(s: Sessao) -> None:
     """Lê a loja de Pokémon inteira (24 por página, com pausa entre páginas para não pesar no
     servidor) e guarda em `pk_anuncios` (ver lojapk.py).
 
-    O servidor não passa da página 200, então a leitura vai moeda por moeda; numa moeda com mais
-    anúncios que isso, uma segunda passada vem do mais caro para o mais barato até reencontrar o que
-    já foi visto. Cada passada é gravada assim que termina."""
+    O servidor não passa da página 200 (4.800 anúncios por ordem), então a leitura vai moeda por moeda,
+    do mais barato e, se faltar, do mais caro até reencontrar o que já viu (~9.600 por moeda). Uma
+    moeda maior que isso é lida em fatias de potência (1 a 5), cada uma com as mesmas duas passadas:
+    a soma das fatias tem de bater com o total da moeda, senão vale o que as passadas cobriram."""
     t0 = coletor.agora_ms()
     con = importer.connect()
     try:
@@ -551,76 +552,112 @@ async def varrer_loja_pokemon(s: Sessao) -> None:
         ultima = con.execute("SELECT anuncios FROM pk_varreduras ORDER BY snap_ms DESC LIMIT 1").fetchone()
     finally:
         con.close()
-    estimado = ultima[0] if ultima else 0  # tamanho da última varredura, até o jogo dizer o total
     nome_moeda = {"orb": "gemas", "gold": "moedas"}
     vistos: set[int] = set()
-    totais: dict[str, int] = {}
-    faixas: dict[str, dict] = {}   # moeda → {"ate": preço, "desde": preço} lidos inteiros
-    paginas = 0
-    for moeda, ordem in lojapk.PASSADAS:
-        # Segunda passada (do mais caro) só se a primeira bateu no teto de páginas sem ver tudo.
-        if ordem == "caros" and totais.get(moeda + ":vistos", 0) >= totais.get(moeda, 0):
-            continue
-        lote, novos_seguidos = [], 0
-        for pagina in range(lojapk.ULTIMA_PAGINA + 1):
-            filtro = {**lojapk.FILTRO_TUDO, "moeda": moeda, "ordem": ordem}
-            m = None
-            for tentativa in range(2):  # uma página sem resposta ganha mais uma chance
-                try:
-                    m = await s.pedir({"t": "market.listar", **filtro, "pagina": pagina, "especieId": 0},
-                                      lambda m: m.get("t") == "market" and m.get("aba") == "vitrine", 20)
-                    break
-                except TimeoutError:
-                    if tentativa:
-                        raise
-                    await asyncio.sleep(5)
-            paginas += 1
+    totais: dict[str, int] = {}       # moeda → total que o jogo diz
+    regioes: list[dict] = []          # o que foi lido inteiro (ver lojapk.finalizar)
+    estado = {"paginas": 0, "estimado": ultima[0] if ultima else 0}
+
+    async def pagina(moeda, ordem, extra, n):
+        filtro = {**lojapk.FILTRO_TUDO, **extra, "moeda": moeda, "ordem": ordem}
+        for tentativa in range(2):  # uma página sem resposta ganha mais uma chance
+            try:
+                m = await s.pedir({"t": "market.listar", **filtro, "pagina": n, "especieId": 0},
+                                  lambda m: m.get("t") == "market" and m.get("aba") == "vitrine", 20)
+                estado["paginas"] += 1
+                return m
+            except TimeoutError:
+                if tentativa:
+                    raise
+                await asyncio.sleep(5)
+
+    async def passada(moeda, ordem, extra, rotulo, primeira=None):
+        """Lê uma ordem até o fim (ou a página 200). Devolve (anúncios, total que o jogo diz)."""
+        lote, novos_seguidos, total, ids_lote = [], 0, 0, set()
+        for n in range(lojapk.ULTIMA_PAGINA + 1):
+            if n == 0 and primeira is not None:
+                m = primeira
+            else:
+                await asyncio.sleep(lojapk.PAUSA_ENTRE_PAGINAS_S)
+                m = await pagina(moeda, ordem, extra, n)
             linhas = m.get("linhas") or []
-            totais[moeda] = int(m.get("total") or 0)
+            total = int(m.get("total") or 0)
             ids = {int(a["id"]) for a in linhas if a.get("id") is not None}
-            ja_vistos = len(ids & vistos)
-            vistos |= ids
-            conhecido = sum(v for k, v in totais.items() if ":" not in k)
+            ja_vistos = len(ids & ids_lote) if ordem == "baratos" else len(ids & vistos)
+            ids_lote |= ids
+            vistos.update(ids)
             agora(fase="loja", detalhe="lendo a loja de Pokémon", loja={
-                "inicio_ms": t0, "passada": f"{nome_moeda.get(moeda, moeda)}, do mais {ordem[:-1]}",
-                "pagina": pagina + 1, "paginas": paginas, "vistos": len(vistos),
-                "total": max(conhecido, estimado)})
+                "inicio_ms": t0, "passada": f"{nome_moeda.get(moeda, moeda)}{rotulo}, do mais {ordem[:-1]}",
+                "pagina": n + 1, "paginas": estado["paginas"], "vistos": len(vistos),
+                "total": max(sum(totais.values()), estado["estimado"])})
             lote.extend(linhas)
             if ordem == "caros":
                 novos_seguidos = 0 if ja_vistos < len(ids) else novos_seguidos + 1
                 if novos_seguidos >= 2:   # duas páginas seguidas só com repetidos: encontrou a outra passada
                     break
-            fim = (not linhas or int(m.get("pagina") or 0) != pagina
-                   or (pagina + 1) * int(m.get("porPagina") or 24) >= totais[moeda])
-            if fim:
+            if (not linhas or int(m.get("pagina") or 0) != n
+                    or (n + 1) * int(m.get("porPagina") or 24) >= total):
                 break
-            await asyncio.sleep(lojapk.PAUSA_ENTRE_PAGINAS_S)
         con = importer.connect()
         try:
             lojapk.gravar(con, lote, t0)
         finally:
             con.close()
-        if ordem == "baratos":
-            totais[moeda + ":vistos"] = len({int(a["id"]) for a in lote if a.get("id") is not None})
-        # A faixa de preço que esta passada leu inteira (a lista vem ordenada pelo preço): o que estava
-        # nela e não apareceu saiu da loja, mesmo que a varredura não cubra o meio da moeda.
-        precos = [a["preco"] for a in lote if isinstance(a.get("preco"), (int, float))]
-        if precos:
-            f = faixas.setdefault(lojapk.MOEDA.get(moeda, moeda), {})
-            if ordem == "baratos":
-                f["ate"] = float("inf") if totais[moeda + ":vistos"] >= totais.get(moeda, 0) else max(precos)
-            else:
-                f["desde"] = min(precos)
-    total = sum(v for k, v in totais.items() if ":" not in k)
+        return lote, total
+
+    async def ler(moeda, extra, rotulo, potencia=None, primeira=None) -> tuple[int, bool]:
+        """As duas passadas de uma moeda (ou fatia). Devolve (total, leu tudo?) e anota a região lida."""
+        baratos, total = await passada(moeda, "baratos", extra, rotulo, primeira)
+        ids = {int(a["id"]) for a in baratos if a.get("id") is not None}
+        regiao = {"moeda": lojapk.MOEDA.get(moeda, moeda), "potencia": potencia}
+        precos = [a["preco"] for a in baratos if isinstance(a.get("preco"), (int, float))]
+        if len(ids) >= total:
+            regioes.append(regiao | {"ate": float("inf")})
+            return total, True
+        caros, _ = await passada(moeda, "caros", extra, rotulo)
+        precos_caros = [a["preco"] for a in caros if isinstance(a.get("preco"), (int, float))]
+        ids |= {int(a["id"]) for a in caros if a.get("id") is not None}
+        tudo = len(ids) >= 0.97 * total
+        regioes.append(regiao | ({"ate": float("inf")} if tudo else
+                                 {"ate": max(precos) if precos else None,
+                                  "desde": min(precos_caros) if precos_caros else None}))
+        return total, tudo
+
+    for moeda in ("orb", "gold"):
+        primeira = await pagina(moeda, "baratos", {}, 0)
+        totais[moeda] = int(primeira.get("total") or 0)
+        if totais[moeda] <= lojapk.CABE_SEM_FATIAR:
+            await ler(moeda, {}, "", primeira=primeira)
+            continue
+        soma, tudo, fatiou = 0, True, True
+        for pot in lojapk.POTENCIAS:
+            extra = {"potenciaMin": str(pot), "potenciaMax": str(pot)}
+            if pot == lojapk.POTENCIAS[0]:
+                # Confere se o jogo respeita o filtro antes de ler a fatia inteira.
+                await asyncio.sleep(lojapk.PAUSA_ENTRE_PAGINAS_S)
+                teste = await pagina(moeda, "baratos", extra, 0)
+                if int(teste.get("total") or 0) >= totais[moeda]:
+                    log(f"loja de Pokémon: o filtro de potência não reduziu as {nome_moeda[moeda]}; lendo sem fatiar")
+                    fatiou = False
+                    break
+            t_fatia, ok = await ler(moeda, extra, f" P{pot}", pot, teste if pot == lojapk.POTENCIAS[0] else None)
+            soma += t_fatia
+            tudo &= ok
+        if not fatiou:
+            await ler(moeda, {}, "", primeira=primeira)
+        elif soma < totais[moeda]:
+            # Alguma potência fora de 1 a 5: as fatias não fecham a moeda inteira.
+            log(f"loja de Pokémon: as fatias de potência das {nome_moeda[moeda]} somam {soma} de {totais[moeda]}")
+    total = sum(totais.values())
     completa = total > 0 and len(vistos) >= 0.97 * total
     con = importer.connect()
     try:
-        sumiram = lojapk.finalizar(con, t0, len(vistos), completa, faixas)
+        sumiram = lojapk.finalizar(con, t0, len(vistos), completa, regioes)
         coletor.put(con, pokemon_em=coletor.agora_ms())
     finally:
         con.close()
-    log(f"loja de Pokémon: {len(vistos)} de {total} anúncios em {paginas} páginas"
-        + ("" if completa else " — incompleta, só o meio dos preços ficou sem conferir")
+    log(f"loja de Pokémon: {len(vistos)} de {total} anúncios em {estado['paginas']} páginas"
+        + ("" if completa else " — incompleta, só o que foi lido inteiro foi conferido")
         + f"; {sumiram} saíram da loja")
 
 
