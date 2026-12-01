@@ -110,42 +110,85 @@ def gravar(con, anuncios: list[dict], t0: int, completa: bool = False) -> int:
     return len(linhas)
 
 
-def finalizar(con, t0: int, total_visto: int, completa: bool, regioes: list[dict] | None = None) -> int:
-    """Registra a varredura e marca como inativo o que saiu da loja. Devolve quantos saíram.
+def limpar(con, t0: int, regioes: list[dict]) -> int:
+    """Marca como inativo o que não foi visto na varredura `t0` dentro das regiões lidas inteiras.
+    Cada região é uma moeda (e, na leitura em fatias, uma `potencia`) com a faixa de preço coberta:
+    `ate` (abaixo desse preço, da passada do mais barato; infinito = a região inteira) e `desde`
+    (acima desse, da do mais caro). O preço exato da borda fica de fora (pode ter empate na página
+    seguinte). Devolve quantos saíram."""
+    sumiram = 0
+    with con:
+        for r in regioes:
+            ate, desde = r.get("ate"), r.get("desde")
+            if ate == float("inf"):
+                faixa, args = "1", ()
+            else:
+                partes = [(c, v) for c, v in (("preco < ?", ate), ("preco > ?", desde)) if v is not None]
+                if not partes:
+                    continue
+                faixa, args = " OR ".join(c for c, _ in partes), tuple(v for _, v in partes)
+            onde, mais = "moeda = ?", (r["moeda"],)
+            if r.get("potencia") is not None:
+                onde, mais = onde + " AND potencia = ?", mais + (r["potencia"],)
+            sumiram += con.execute(f"UPDATE pk_anuncios SET ativo=0, sumiu_ms=? WHERE ativo=1 AND visto_ms < ? "
+                                   f"AND {onde} AND ({faixa})", (t0, t0, *mais, *args)).rowcount
+    return sumiram
 
-    Completa: tudo o que não foi visto saiu. Incompleta: só o que não foi visto dentro das regiões
-    lidas inteiras. Cada região é uma moeda (e, na leitura em fatias, uma `potencia`) com a faixa de
-    preço coberta: `ate` (abaixo desse preço, da passada do mais barato; infinito = a região inteira)
-    e `desde` (acima desse, da do mais caro). O preço exato da borda fica de fora (pode ter empate na
-    página seguinte). Em qualquer caso, anúncio vencido (`expira_ms` no passado) ou sem ser visto há
-    mais de `VALIDADE_MS` sai da lista."""
+
+def finalizar(con, t0: int, total_visto: int, completa: bool) -> int:
+    """Registra a varredura e marca como inativo o que saiu da loja (o que `limpar` já não marcou).
+    Devolve quantos saíram aqui.
+
+    Completa: tudo o que não foi visto saiu. Em qualquer caso, anúncio vencido (`expira_ms` no
+    passado) ou sem ser visto há mais de `VALIDADE_MS` sai da lista."""
     preparar(con)
     sumiram = 0
     with con:
         if completa:
             sumiram += con.execute("UPDATE pk_anuncios SET ativo=0, sumiu_ms=? WHERE ativo=1 AND visto_ms < ?",
                                    (t0, t0)).rowcount
-        else:
-            for r in regioes or []:
-                ate, desde = r.get("ate"), r.get("desde")
-                if ate == float("inf"):
-                    faixa, args = "1", ()
-                else:
-                    partes = [(c, v) for c, v in (("preco < ?", ate), ("preco > ?", desde)) if v is not None]
-                    if not partes:
-                        continue
-                    faixa, args = " OR ".join(c for c, _ in partes), tuple(v for _, v in partes)
-                onde, mais = "moeda = ?", (r["moeda"],)
-                if r.get("potencia") is not None:
-                    onde, mais = onde + " AND potencia = ?", mais + (r["potencia"],)
-                sumiram += con.execute(f"UPDATE pk_anuncios SET ativo=0, sumiu_ms=? WHERE ativo=1 AND visto_ms < ? "
-                                       f"AND {onde} AND ({faixa})", (t0, t0, *mais, *args)).rowcount
         # expira_ms vem em ms do jogo; o filtro > 1e12 descarta um valor em outra unidade.
         sumiram += con.execute("UPDATE pk_anuncios SET ativo=0, sumiu_ms=? WHERE ativo=1 AND visto_ms < ? "
                                "AND ((expira_ms > 1000000000000 AND expira_ms < ?) OR visto_ms < ?)",
                                (t0, t0, t0, t0 - VALIDADE_MS)).rowcount
         con.execute("INSERT OR REPLACE INTO pk_varreduras VALUES (?,?,?)", (t0, total_visto, int(completa)))
     return sumiram
+
+
+# ---------------------------------------------------------------- leitura que caiu no meio
+# O andamento fica na tabela `coleta`, chave `pokemon_parcial` (JSON): t0, partes feitas ("orb",
+# "gold" ou "orb:3" = fatia P3), os totais e quantos foram vistos. Vale por RETOMAR_ATE_MS.
+
+RETOMAR_ATE_MS = 3600_000        # depois de 1 h, recomeça do zero
+RETOMAR_APOS_MS = 2 * 60_000     # espera depois de uma queda (a aba do Idle Deck religa em segundos)
+
+
+def parcial(con) -> dict | None:
+    """O andamento de uma leitura que não terminou, se ainda vale continuar."""
+    r = con.execute("SELECT valor FROM coleta WHERE chave = 'pokemon_parcial'").fetchone()
+    try:
+        par = json.loads(r[0]) if r and r[0] else None
+    except ValueError:
+        return None
+    if not par or time.time() * 1000 - par.get("t0", 0) > RETOMAR_ATE_MS:
+        return None
+    return par
+
+
+def salvar_parcial(con, par: dict | None) -> None:
+    valor = json.dumps(par | {"em": int(time.time() * 1000)}) if par else ""
+    with con:
+        con.execute("INSERT INTO coleta (chave, valor) VALUES ('pokemon_parcial', ?) "
+                    "ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor", (valor,))
+
+
+def retomar_em(con) -> int:
+    """Quando (ms) continuar a leitura que caiu, ou 0 se não há o que continuar."""
+    par = parcial(con)
+    if not par:
+        return 0
+    tentativa = _get(con, "pokemon_tentativa_em")
+    return max(par.get("em", 0), tentativa) + RETOMAR_APOS_MS
 
 
 # ---------------------------------------------------------------- leitura pedida pelo painel
@@ -193,6 +236,7 @@ def situacao(con, robo: dict | None = None) -> dict:
         "completa": bool(ultima[2]) if ultima else None,
         "lendo": lendo and {k: lendo.get(k) for k in ("inicio_ms", "vistos", "total", "passada")},
         "pedido_em": pendente or None,
+        "retomar_em": None if lendo else (retomar_em(con) or None),   # caiu no meio: continua nessa hora
         # Ligado ao jogo: numa tarefa ou esperando a próxima ("desconectado, esperando…" não conta).
         "robo_ligado": vivo and (robo.get("fase") in ("export", "vitrine", "loja", "alertas")
                                  or str(robo.get("detalhe") or "").startswith("conectado")),

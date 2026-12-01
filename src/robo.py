@@ -177,7 +177,9 @@ def proximos_horarios(con) -> dict[str, float]:
         "pokemon": min(max(coletor.get(con, "pokemon_em") + lojapk.INTERVALO_MS,
                            coletor.get(con, "pokemon_tentativa_em") + 30 * 60_000),
                        # O botão "Atualizar loja" do painel adianta a varredura (respeitando PEDIDO_MIN_MS).
-                       lojapk.pedido_pendente(con) or float("inf")),
+                       lojapk.pedido_pendente(con) or float("inf"),
+                       # Leitura que caiu no meio: continua de onde parou 2 min depois.
+                       lojapk.retomar_em(con) or float("inf")),
     }
 
 
@@ -542,20 +544,30 @@ async def varrer_loja_pokemon(s: Sessao) -> None:
 
     O servidor não passa da página 200 (4.800 anúncios por ordem), então a leitura vai moeda por moeda,
     do mais barato e, se faltar, do mais caro até reencontrar o que já viu (~9.600 por moeda). Uma
-    moeda maior que isso é lida em fatias de potência (1 a 5), cada uma com as mesmas duas passadas:
-    a soma das fatias tem de bater com o total da moeda, senão vale o que as passadas cobriram."""
-    t0 = coletor.agora_ms()
+    moeda maior que isso é lida em fatias de potência (1 a 5), cada uma com as mesmas duas passadas.
+
+    Cada parte (uma moeda, ou uma fatia) é gravada e conferida assim que termina, e o andamento fica em
+    `pokemon_parcial`: se a aba cair no meio, a próxima tentativa (2 min depois) continua da parte que
+    faltava, com o mesmo `t0`."""
+    agora_ms = coletor.agora_ms()
     con = importer.connect()
     try:
-        coletor.put(con, pokemon_tentativa_em=t0)
         lojapk.preparar(con)   # num banco novo a tabela ainda não existe
         ultima = con.execute("SELECT anuncios FROM pk_varreduras ORDER BY snap_ms DESC LIMIT 1").fetchone()
+        par = lojapk.parcial(con)
+        if par:
+            log(f"loja de Pokémon: retomando a leitura de {datetime.fromtimestamp(par['t0'] / 1000):%H:%M} "
+                f"({len(par['feitas'])} parte(s) já lidas)")
+        else:
+            par = {"t0": agora_ms, "feitas": [], "totais": {}, "vistos": 0}
+        t0 = par["t0"]
+        coletor.put(con, pokemon_tentativa_em=agora_ms)
+        lojapk.salvar_parcial(con, par)
     finally:
         con.close()
     nome_moeda = {"orb": "gemas", "gold": "moedas"}
     vistos: set[int] = set()
-    totais: dict[str, int] = {}       # moeda → total que o jogo diz
-    regioes: list[dict] = []          # o que foi lido inteiro (ver lojapk.finalizar)
+    totais: dict[str, int] = dict(par["totais"])   # moeda → total que o jogo diz
     estado = {"paginas": 0, "estimado": ultima[0] if ultima else 0}
 
     async def pagina(moeda, ordem, extra, n):
@@ -583,12 +595,12 @@ async def varrer_loja_pokemon(s: Sessao) -> None:
             linhas = m.get("linhas") or []
             total = int(m.get("total") or 0)
             ids = {int(a["id"]) for a in linhas if a.get("id") is not None}
-            ja_vistos = len(ids & ids_lote) if ordem == "baratos" else len(ids & vistos)
+            ja_vistos = len(ids & vistos)
             ids_lote |= ids
             vistos.update(ids)
             agora(fase="loja", detalhe="lendo a loja de Pokémon", loja={
                 "inicio_ms": t0, "passada": f"{nome_moeda.get(moeda, moeda)}{rotulo}, do mais {ordem[:-1]}",
-                "pagina": n + 1, "paginas": estado["paginas"], "vistos": len(vistos),
+                "pagina": n + 1, "paginas": estado["paginas"], "vistos": par["vistos"] + len(vistos),
                 "total": max(sum(totais.values()), estado["estimado"])})
             lote.extend(linhas)
             if ordem == "caros":
@@ -605,58 +617,81 @@ async def varrer_loja_pokemon(s: Sessao) -> None:
             con.close()
         return lote, total
 
-    async def ler(moeda, extra, rotulo, potencia=None, primeira=None) -> tuple[int, bool]:
-        """As duas passadas de uma moeda (ou fatia). Devolve (total, leu tudo?) e anota a região lida."""
+    async def ler(moeda, extra, rotulo, parte, potencia=None, primeira=None) -> int:
+        """As duas passadas de uma moeda (ou fatia); confere o que saiu e anota a parte como feita.
+        Devolve o total que o jogo diz."""
+        antes = len(vistos)
         baratos, total = await passada(moeda, "baratos", extra, rotulo, primeira)
         ids = {int(a["id"]) for a in baratos if a.get("id") is not None}
         regiao = {"moeda": lojapk.MOEDA.get(moeda, moeda), "potencia": potencia}
         precos = [a["preco"] for a in baratos if isinstance(a.get("preco"), (int, float))]
         if len(ids) >= total:
-            regioes.append(regiao | {"ate": float("inf")})
-            return total, True
-        caros, _ = await passada(moeda, "caros", extra, rotulo)
-        precos_caros = [a["preco"] for a in caros if isinstance(a.get("preco"), (int, float))]
-        ids |= {int(a["id"]) for a in caros if a.get("id") is not None}
-        tudo = len(ids) >= 0.97 * total
-        regioes.append(regiao | ({"ate": float("inf")} if tudo else
-                                 {"ate": max(precos) if precos else None,
-                                  "desde": min(precos_caros) if precos_caros else None}))
-        return total, tudo
+            regiao["ate"] = float("inf")
+        else:
+            caros, _ = await passada(moeda, "caros", extra, rotulo)
+            precos_caros = [a["preco"] for a in caros if isinstance(a.get("preco"), (int, float))]
+            ids |= {int(a["id"]) for a in caros if a.get("id") is not None}
+            regiao |= ({"ate": float("inf")} if len(ids) >= 0.97 * total else
+                       {"ate": max(precos) if precos else None, "desde": min(precos_caros) if precos_caros else None})
+        con = importer.connect()
+        try:
+            par["sumiram"] = par.get("sumiram", 0) + lojapk.limpar(con, t0, [regiao])
+            if ":" in parte:
+                par["totais"][parte] = total
+            par["feitas"].append(parte)
+            par["vistos"] += len(vistos) - antes
+            vistos.clear()
+            lojapk.salvar_parcial(con, par)
+        finally:
+            con.close()
+        return total
 
-    for moeda in ("orb", "gold"):
-        primeira = await pagina(moeda, "baratos", {}, 0)
-        totais[moeda] = int(primeira.get("total") or 0)
-        if totais[moeda] <= lojapk.CABE_SEM_FATIAR:
-            await ler(moeda, {}, "", primeira=primeira)
-            continue
-        soma, tudo, fatiou = 0, True, True
-        for pot in lojapk.POTENCIAS:
-            extra = {"potenciaMin": str(pot), "potenciaMax": str(pot)}
-            if pot == lojapk.POTENCIAS[0]:
-                # Confere se o jogo respeita o filtro antes de ler a fatia inteira.
-                await asyncio.sleep(lojapk.PAUSA_ENTRE_PAGINAS_S)
-                teste = await pagina(moeda, "baratos", extra, 0)
-                if int(teste.get("total") or 0) >= totais[moeda]:
-                    log(f"loja de Pokémon: o filtro de potência não reduziu as {nome_moeda[moeda]}; lendo sem fatiar")
-                    fatiou = False
-                    break
-            t_fatia, ok = await ler(moeda, extra, f" P{pot}", pot, teste if pot == lojapk.POTENCIAS[0] else None)
-            soma += t_fatia
-            tudo &= ok
-        if not fatiou:
-            await ler(moeda, {}, "", primeira=primeira)
-        elif soma < totais[moeda]:
-            # Alguma potência fora de 1 a 5: as fatias não fecham a moeda inteira.
-            log(f"loja de Pokémon: as fatias de potência das {nome_moeda[moeda]} somam {soma} de {totais[moeda]}")
-    total = sum(totais.values())
-    completa = total > 0 and len(vistos) >= 0.97 * total
+    try:
+        for moeda in ("orb", "gold"):
+            if moeda in par["feitas"]:
+                continue
+            primeira = await pagina(moeda, "baratos", {}, 0)
+            totais[moeda] = par["totais"][moeda] = int(primeira.get("total") or 0)
+            fatias = [p for p in lojapk.POTENCIAS if f"{moeda}:{p}" not in par["feitas"]]
+            ja_fatiou = len(fatias) < len(lojapk.POTENCIAS)
+            if totais[moeda] <= lojapk.CABE_SEM_FATIAR and not ja_fatiou:
+                await ler(moeda, {}, "", moeda, primeira=primeira)
+                continue
+            soma = sum(par["totais"].get(f"{moeda}:{p}", 0) for p in lojapk.POTENCIAS if p not in fatias)
+            fatiou = True
+            for pot in fatias:
+                extra = {"potenciaMin": str(pot), "potenciaMax": str(pot)}
+                teste = None
+                if not ja_fatiou and pot == lojapk.POTENCIAS[0]:
+                    # Confere se o jogo respeita o filtro antes de ler a fatia inteira.
+                    await asyncio.sleep(lojapk.PAUSA_ENTRE_PAGINAS_S)
+                    teste = await pagina(moeda, "baratos", extra, 0)
+                    if int(teste.get("total") or 0) >= totais[moeda]:
+                        log(f"loja de Pokémon: o filtro de potência não reduziu as {nome_moeda[moeda]}; lendo sem fatiar")
+                        fatiou = False
+                        break
+                soma += await ler(moeda, extra, f" P{pot}", f"{moeda}:{pot}", pot, teste)
+            if not fatiou:
+                await ler(moeda, {}, "", moeda, primeira=primeira)
+                continue
+            par["feitas"].append(moeda)
+            if soma < totais[moeda]:
+                # Alguma potência fora de 1 a 5: as fatias não fecham a moeda inteira.
+                log(f"loja de Pokémon: as fatias de potência das {nome_moeda[moeda]} somam {soma} de {totais[moeda]}")
+    except BaseException as e:
+        log(f"loja de Pokémon: leitura interrompida ({e!r}); {len(par['feitas'])} parte(s) já gravadas, "
+            "continua em 2 min")
+        raise
+    total = sum(v for k, v in par["totais"].items() if ":" not in k)
+    completa = total > 0 and par["vistos"] >= 0.97 * total
     con = importer.connect()
     try:
-        sumiram = lojapk.finalizar(con, t0, len(vistos), completa, regioes)
+        sumiram = par.get("sumiram", 0) + lojapk.finalizar(con, t0, par["vistos"], completa)
+        lojapk.salvar_parcial(con, None)
         coletor.put(con, pokemon_em=coletor.agora_ms())
     finally:
         con.close()
-    log(f"loja de Pokémon: {len(vistos)} de {total} anúncios em {estado['paginas']} páginas"
+    log(f"loja de Pokémon: {par['vistos']} de {total} anúncios em {estado['paginas']} páginas"
         + ("" if completa else " — incompleta, só o que foi lido inteiro foi conferido")
         + f"; {sumiram} saíram da loja")
 

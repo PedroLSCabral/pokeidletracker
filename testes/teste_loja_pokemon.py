@@ -8,7 +8,8 @@ Confere:
   3. o que foi vendido entre duas varreduras vira inativo (e o que segue na loja continua ativo);
   4. se o jogo ignorar o filtro de potência, a leitura volta às duas passadas e só marca como saído o
      que estava nas faixas de preço lidas inteiras (o meio fica como estava);
-  5. o botão "Atualizar loja": o pedido adianta a varredura e some quando ela começa.
+  5. o botão "Atualizar loja": o pedido adianta a varredura e some quando ela começa;
+  6. a ligação cai no meio: a próxima tentativa vem 2 min depois e continua da parte que faltava.
 """
 import asyncio
 import random
@@ -41,12 +42,15 @@ for i in range(1, 2201):           # 1.600 em gemas (precisa fatiar) e 600 em mo
 
 
 class Sessao:
-    def __init__(self, respeita_potencia=True):
+    def __init__(self, respeita_potencia=True, cair_em=None):
         self.respeita = respeita_potencia
         self.paginas = 0
+        self.cair_em = cair_em
 
     async def pedir(self, msg, condicao, prazo_s=0):
         self.paginas += 1
+        if self.paginas == self.cair_em:
+            raise ConnectionError("a aba caiu")
         pmin = msg.get("potenciaMin") or ""
         pmax = msg.get("potenciaMax") or ""
         sel = [a for a in LOJA if a["moeda"] == msg["moeda"]
@@ -116,6 +120,44 @@ async def main():
         con.close()
     assert ativos() == {a["id"] for a in LOJA}
     print("5) o pedido do painel adiantou a varredura e foi atendido")
+
+    vendidos = {a["id"] for a in random.sample(LOJA, 200)}
+    LOJA[:] = [a for a in LOJA if a["id"] not in vendidos]
+    con = importer.connect()
+    try:
+        coletor.put(con, pokemon_em=0)   # na hora da varredura
+    finally:
+        con.close()
+    await asyncio.sleep(0.01)
+    try:
+        await robo.varrer_loja_pokemon(Sessao(cair_em=40))   # cai no meio das fatias das gemas
+        raise AssertionError("devia ter caído")
+    except ConnectionError:
+        pass
+    con = importer.connect()
+    try:
+        par = lojapk.parcial(con)
+        assert par and par["feitas"], par
+        espera = lojapk.retomar_em(con) - coletor.agora_ms()
+        assert 0 < espera <= lojapk.RETOMAR_APOS_MS, espera
+        assert lojapk.situacao(con)["retomar_em"], "o painel não mostra que vai continuar"
+        coletor.put(con, pokemon_tentativa_em=coletor.agora_ms() - lojapk.RETOMAR_APOS_MS - 1)
+        con.execute("UPDATE coleta SET valor = ? WHERE chave = 'pokemon_parcial'",
+                    (__import__("json").dumps(par | {"em": coletor.agora_ms() - lojapk.RETOMAR_APOS_MS - 1}),))
+        con.commit()
+        assert robo.proximas_tarefas(con)[3], "não está na hora de continuar"
+    finally:
+        con.close()
+    s2 = Sessao()
+    await robo.varrer_loja_pokemon(s2)
+    assert ativos() == {a["id"] for a in LOJA}, "a leitura retomada não fechou certo"
+    assert tuple(ultima()) == (len(LOJA), 1), ultima()
+    con = importer.connect()
+    try:
+        assert lojapk.parcial(con) is None and not robo.proximas_tarefas(con)[3]
+    finally:
+        con.close()
+    print(f"6) caiu depois de {len(par['feitas'])} parte(s); a retomada leu só o resto ({s2.paginas} páginas) e fechou completa")
     print("tudo certo")
 
 

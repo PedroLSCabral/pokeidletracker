@@ -1449,6 +1449,7 @@ function tituloIvs(x) {
 let tLojaPk = null, lojaPkAntes = null, buscouPk = false;
 function textoLojaPk(s) {
   if (s.lendo) return `lendo a loja agora: ${nf(0).format(s.lendo.vistos || 0)} de ~${nf(0).format(s.lendo.total || 0)} anúncios…`;
+  if (s.retomar_em) return `a ligação com o jogo caiu no meio da leitura: o robô continua de onde parou às ${fHora.format(s.retomar_em)}`;
   if (!s.pedido_em) return '';
   if (s.pedido_em > Date.now() + 60_000) return `leitura marcada para ${fHora.format(s.pedido_em)} (a última começou há menos de 15 min)`;
   return s.robo_ligado ? 'leitura pedida: o robô começa em até 1 min' : 'leitura pedida: o robô começa quando estiver ligado ao jogo (aba do Idle Deck)';
@@ -1462,7 +1463,7 @@ async function acompanharLojaPk(pedir = false) {
     $('#pkb-loja').textContent = pedir ? 'não deu para pedir: ' + err.message : '';
     return;
   }
-  const ocupado = !!(s.lendo || s.pedido_em);
+  const ocupado = !!(s.lendo || s.pedido_em || s.retomar_em);
   if (pedir || (ocupado && lojaPkAntes == null)) lojaPkAntes = s.varredura_ms || 0;
   $('#pkb-atualizar').disabled = ocupado;
   $('#pkb-loja').textContent = textoLojaPk(s);
