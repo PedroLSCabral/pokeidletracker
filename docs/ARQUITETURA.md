@@ -236,7 +236,7 @@ colunas novas entram com `ALTER TABLE` dentro de `importer.connect()`.
 | `vitrine` | importer | Retrato da vitrine de itens, chave (`snap_ms`, `item_id`): `anuncios`, `unidades`, `min_gems`, `min_coins`, `media7_*` e `un7_*` (a média de 7 dias calculada pelo jogo). Fica de minuto em minuto por 3 dias e depois 1 a cada 15 min (`coletor.podar_vitrine`). |
 | `itens` | importer | id → nome (e `icone`), vindos do `items.json` mais os `ITENS_ESPECIAIS` (fragmentos, casas, bicicletas, tickets). |
 | `coleta` | importer | Chave/valor da agenda (ver abaixo). |
-| `pk_anuncios` | lojapk | Cada anúncio da loja de Pokémon com a ficha completa: `species_id`, nível, shiny, nota, poder, IVs, stats, qualidade, potência, `tipos` (JSON), preço, moeda, vendedor, `ativo`, `primeiro_ms`, `visto_ms` e `sumiu_ms`. Um anúncio que some de uma varredura completa fica com `ativo = 0`. |
+| `pk_anuncios` | lojapk | Cada anúncio da loja de Pokémon com a ficha completa: `species_id`, nível, shiny, nota, poder, IVs, stats, qualidade, potência, `tipos` (JSON), preço, moeda, vendedor, `ativo`, `primeiro_ms`, `visto_ms` e `sumiu_ms`. Um anúncio que some de uma varredura (ver `lojapk.finalizar`) fica com `ativo = 0`. |
 | `pk_varreduras` | lojapk | Uma linha por varredura: `snap_ms`, total de anúncios e se foi completa. |
 | `alertas_regras` | sinais | Regras de alerta: `tipo` (oportunidade, abaixo, acima, variacao), `item` (NULL para qualquer item), `moeda`, `valor`, `ativo`. |
 | `alertas_log` | sinais | Alertas disparados: `regra_id`, `item`, `moeda`, `valor`, `msg`, `ms`, `canais`. |
@@ -401,10 +401,11 @@ Constantes de caminho: `SRC`, `RAIZ`, `CONFIG`, `DADOS`, `BANCO`, `LOG_ROBO`, `A
   - `PASSADAS`: gemas e coins, do mais barato e do mais caro;
   - `FILTRO_TUDO`: o filtro neutro de `market.listar`;
   - `MOEDA`: orb vira gems e gold vira coins;
+  - `VALIDADE_MS`: 24 h sem ser visto e o anúncio sai da lista;
   - `PEDIDO_MIN_MS`: 15 min, o intervalo mínimo entre o começo de uma varredura e uma pedida pelo painel.
 - **`preparar(con)`** cria as tabelas.
 - **`gravar(con, linhas, t0)`** faz upsert dos anúncios.
-- **`finalizar(con, t0, n, completa)`** registra a varredura. Se ela foi completa, marca como inativo o que não foi visto.
+- **`finalizar(con, t0, n, completa, faixas)`** registra a varredura e devolve quantos anúncios saíram. Completa: marca como inativo o que não foi visto. Incompleta (uma moeda com mais de ~9.600 anúncios, que as duas passadas não alcançam): por moeda, marca o que não foi visto dentro das faixas de preço lidas inteiras (`faixas[moeda]`: abaixo do `ate` da passada do mais barato, acima do `desde` da do mais caro; o preço da borda fica). Sempre: vencido (`expira_ms`) ou sem ser visto há mais de `VALIDADE_MS` (24 h, o meio dos preços que nenhuma passada relê) vira inativo.
 - **Leitura pedida pelo painel** (botão "Atualizar loja"): `pedir_leitura(con, robo)` grava `pokemon_pedido_em` (se não há leitura andando nem pedido em aberto); `pedido_pendente(con)` diz quando ela pode começar (0 se já começou uma varredura depois do pedido), e o `robo.proximos_horarios` e o `mini.proximos` usam isso para adiantar a loja; `situacao(con, robo)` monta o estado para o painel.
 
 ### `analise/sinais.py` (Fase 3)

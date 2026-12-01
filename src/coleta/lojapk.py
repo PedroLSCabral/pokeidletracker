@@ -13,6 +13,10 @@ PAUSA_ENTRE_PAGINAS_S = 1.0       # ~270 páginas → ~5 min por varredura, leve
 # Botão "Atualizar loja" do painel: pede uma varredura fora da agenda, mas nunca antes de 15 min do
 # começo da última (a leitura inteira são ~270 páginas; cliques seguidos não podem pesar no servidor).
 PEDIDO_MIN_MS = 15 * 60_000
+# Com a loja maior que as passadas alcançam, os anúncios do meio dos preços nunca são relidos: um
+# anúncio que nenhuma varredura viu nas últimas 24 h sai da lista (se ainda estiver lá, volta quando
+# for visto de novo).
+VALIDADE_MS = 24 * 3600_000
 ULTIMA_PAGINA = 200               # o servidor não passa da página 200 (pedir 240 devolve a 200 de novo)
 # Por isso a varredura vai moeda por moeda e, se uma moeda passar de ~4.800 anúncios, lê também do
 # mais caro para o mais barato até encontrar o que já viu.
@@ -104,12 +108,39 @@ def gravar(con, anuncios: list[dict], t0: int, completa: bool = False) -> int:
     return len(linhas)
 
 
-def finalizar(con, t0: int, total_visto: int, completa: bool) -> None:
+def finalizar(con, t0: int, total_visto: int, completa: bool, faixas: dict | None = None) -> int:
+    """Registra a varredura e marca como inativo o que saiu da loja. Devolve quantos saíram.
+
+    Completa: tudo o que não foi visto saiu. Incompleta (uma moeda com mais anúncios do que as duas
+    passadas alcançam, ~9.600): por moeda, só o que não foi visto dentro das faixas de preço lidas
+    inteiras (`faixas[moeda]`: `ate` = abaixo desse preço, da passada do mais barato; `desde` =
+    acima desse, da do mais caro). O preço exato da borda fica de fora (pode ter empate na página
+    seguinte). Em qualquer caso, anúncio vencido (`expira_ms` no passado) ou sem ser visto há mais
+    de `VALIDADE_MS` sai da lista."""
     preparar(con)
+    sumiram = 0
     with con:
         if completa:
-            con.execute("UPDATE pk_anuncios SET ativo=0, sumiu_ms=? WHERE ativo=1 AND visto_ms < ?", (t0, t0))
+            sumiram += con.execute("UPDATE pk_anuncios SET ativo=0, sumiu_ms=? WHERE ativo=1 AND visto_ms < ?",
+                                   (t0, t0)).rowcount
+        else:
+            for moeda, f in (faixas or {}).items():
+                ate, desde = f.get("ate"), f.get("desde")
+                if ate == float("inf"):   # a passada do mais barato leu a moeda inteira
+                    cond, args = "1", ()
+                else:
+                    cond = " OR ".join(c for c, v in (("preco < ?", ate), ("preco > ?", desde)) if v is not None)
+                    args = tuple(v for v in (ate, desde) if v is not None)
+                if not cond:
+                    continue
+                sumiram += con.execute(f"UPDATE pk_anuncios SET ativo=0, sumiu_ms=? WHERE ativo=1 AND visto_ms < ? "
+                                       f"AND moeda = ? AND ({cond})", (t0, t0, moeda, *args)).rowcount
+        # expira_ms vem em ms do jogo; o filtro > 1e12 descarta um valor em outra unidade.
+        sumiram += con.execute("UPDATE pk_anuncios SET ativo=0, sumiu_ms=? WHERE ativo=1 AND visto_ms < ? "
+                               "AND ((expira_ms > 1000000000000 AND expira_ms < ?) OR visto_ms < ?)",
+                               (t0, t0, t0, t0 - VALIDADE_MS)).rowcount
         con.execute("INSERT OR REPLACE INTO pk_varreduras VALUES (?,?,?)", (t0, total_visto, int(completa)))
+    return sumiram
 
 
 # ---------------------------------------------------------------- leitura pedida pelo painel

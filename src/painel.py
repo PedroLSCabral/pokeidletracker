@@ -924,7 +924,6 @@ class Handler(BaseHTTPRequestHandler):
                  "/api/regras/alternar": lambda c, b: post_regra_acao(c, b, "alternar"),
                  "/api/alertas/testar": post_testar,
                  "/api/prey": post_prey,
-
                  "/api/pk/loja/atualizar": lambda c, b: lojapk.pedir_leitura(c, _agora_robo())}
         fn = rotas.get(urlparse(self.path).path)
         if not fn:

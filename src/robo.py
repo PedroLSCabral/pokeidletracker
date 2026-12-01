@@ -555,6 +555,7 @@ async def varrer_loja_pokemon(s: Sessao) -> None:
     nome_moeda = {"orb": "gemas", "gold": "moedas"}
     vistos: set[int] = set()
     totais: dict[str, int] = {}
+    faixas: dict[str, dict] = {}   # moeda → {"ate": preço, "desde": preço} lidos inteiros
     paginas = 0
     for moeda, ordem in lojapk.PASSADAS:
         # Segunda passada (do mais caro) só se a primeira bateu no teto de páginas sem ver tudo.
@@ -601,16 +602,26 @@ async def varrer_loja_pokemon(s: Sessao) -> None:
             con.close()
         if ordem == "baratos":
             totais[moeda + ":vistos"] = len({int(a["id"]) for a in lote if a.get("id") is not None})
+        # A faixa de preço que esta passada leu inteira (a lista vem ordenada pelo preço): o que estava
+        # nela e não apareceu saiu da loja, mesmo que a varredura não cubra o meio da moeda.
+        precos = [a["preco"] for a in lote if isinstance(a.get("preco"), (int, float))]
+        if precos:
+            f = faixas.setdefault(lojapk.MOEDA.get(moeda, moeda), {})
+            if ordem == "baratos":
+                f["ate"] = float("inf") if totais[moeda + ":vistos"] >= totais.get(moeda, 0) else max(precos)
+            else:
+                f["desde"] = min(precos)
     total = sum(v for k, v in totais.items() if ":" not in k)
     completa = total > 0 and len(vistos) >= 0.97 * total
     con = importer.connect()
     try:
-        lojapk.finalizar(con, t0, len(vistos), completa)
+        sumiram = lojapk.finalizar(con, t0, len(vistos), completa, faixas)
         coletor.put(con, pokemon_em=coletor.agora_ms())
     finally:
         con.close()
     log(f"loja de Pokémon: {len(vistos)} de {total} anúncios em {paginas} páginas"
-        + ("" if completa else " — incompleta, anúncios antigos mantidos"))
+        + ("" if completa else " — incompleta, só o meio dos preços ficou sem conferir")
+        + f"; {sumiram} saíram da loja")
 
 
 def checar_alertas() -> None:
