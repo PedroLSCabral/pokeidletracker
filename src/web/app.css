@@ -508,3 +508,17 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--rx-rosa); outlin
 .tooltip .faixas-tip { margin: 2px 0 2px 2px; }
 .tooltip .faixas-tip .sw { width: 8px; height: 8px; }
 #pkb-loja:empty { display: none; }
+
+/* Quero vender (lista para somar em gemas) */
+.cesta-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); gap: 16px; align-items: start; }
+.cesta-form { display: grid; grid-template-columns: minmax(0, 2.2fr) 110px minmax(0, 1fr) auto; gap: 7px; margin-bottom: 10px; }
+.cesta-acoes { display: flex; gap: 6px; margin-top: 8px; }
+.tabela td .cesta-qtd { width: 90px; min-height: 26px; padding: 3px 8px; text-align: right; }
+.tabela td .cesta-moeda { width: auto; min-height: 26px; padding: 3px 8px; }
+.cesta-total-grande { display: flex; flex-direction: column; align-items: flex-start; margin-bottom: 10px; }
+.cesta-total-grande .preco { font: 700 30px/1.15 var(--f-titulo); }
+.cesta-total-grande .preco .ico { width: 26px; height: 26px; }
+#cesta-total .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#cesta-total .tile .val, #cesta-total .tile .val .preco { font-size: 17px; }
+@media (max-width: 1250px) { .cesta-grid { grid-template-columns: 1fr; } }
+@media (max-width: 700px) { .cesta-form { grid-template-columns: 1fr 1fr; } }

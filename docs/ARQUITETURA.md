@@ -341,6 +341,7 @@ Todas as rotas GET aceitam `moeda=gems|coins` (o padrão é gems).
 | `GET /api/item/serie?nome=&janela=&de=&ate=` | `api_item_serie` | Zoom do gráfico: a série de `[de, ate]` (ms) com baldes mais finos (até 5 min), o menor anúncio e o estoque no trecho e o resumo (mediana, vendas, unidades). As suspeitas e as `faixas` de preço seguem a janela inteira |
 | `GET /api/montagem` | `api_montagem` | Fragmentos × casa/bicicleta pronta (valor esperado por raridade) |
 | `GET /api/venda?nome=&qtd=` | `api_venda` → `venda.analisar` | Botão vender: moeda, preços, momento e montagem |
+| `GET /api/catalogo` | `api_catalogo` | Todos os itens conhecidos (tabela `itens` e os que já venderam), com ícone, categoria e número de vendas, para a aba Quero vender |
 | `GET /api/sinais` | `api_sinais` → `sinais.calcular` | Revenda, barato/caro, regras, log de alertas e canais |
 | `GET /api/alertas/novos?desde=ms` | `api_alertas_novos` | Alertas gravados depois de `desde` (para o som) |
 | `GET /api/pokemon?busca=&shiny=&limite=` | `api_pokemon` | Vendas recentes de Pokémon |
@@ -355,6 +356,7 @@ Todas as rotas GET aceitam `moeda=gems|coins` (o padrão é gems).
 | `POST /api/regras` | `post_regra` | Cria uma regra {tipo, item, moeda, valor} |
 | `POST /api/regras/apagar`, `/api/regras/alternar` | `post_regra_acao` | {id} |
 | `POST /api/alertas/testar` | `post_testar` | Manda uma notificação de teste |
+| `POST /api/cesta` | `post_cesta` → `venda.cesta` | {nomes: [...]} (até `MAX_CESTA` = 60). Por item: `indicada`, `motivo`, `icone` e, por moeda (`gems`, `coins`), `preco` e `gemas_un` (líquido de 1 unidade em gemas) de cada opção, `sem_rapido`, `fino`, `unidades_dia` e `quando`; mais o `cambio` |
 | `POST /api/prey` | `post_prey` → `prey.recomendar` (sem banco) | {pokemon: {speciesId, level, stats, ivs, tipos, nome}, treinador, huntSlug, cartelas: [{lista, pk, bonus, est} ou null]}. Devolve `melhor` (a melhor hunt sem Prey), `atual` (a hunt de agora, com o Prey já escolhido) e, por cartela, as 9 opções com a melhor hunt de cada uma, o XP/h com o bônus, `ganho` (sobre a melhor hunt sem esta cartela), `ganho_bonus`, `recomendado`, `vale` e `nota` |
 | `POST /api/pk/loja/atualizar` | `lojapk.pedir_leitura` | Botão "Atualizar loja": pede ao robô uma varredura agora (no máximo uma a cada 15 min do começo da última). Devolve o mesmo que `GET /api/pk/loja` |
 
@@ -443,6 +445,8 @@ Constantes de caminho: `SRC`, `RAIZ`, `CONFIG`, `DADOS`, `BANCO`, `LOG_ROBO`, `A
     - `segurar` tem horizonte de no máximo `SEGURAR_MAX_DIAS` (3).
   - **Confiança e horário:** `_confianca` fica baixa com menos de 3 dias de coleta. `_melhor_hora` só aparece com 3 dias ou mais.
   - **Montagem:** `_montagem` compara vender 10 fragmentos com o valor esperado de montar.
+  - **`_escolher`** é a escolha da moeda, usada por `analisar` e por `cesta`.
+- **`cesta(con, nomes)`** (aba Quero vender): para cada item, as duas moedas com quantidade 1 e a moeda indicada, com o câmbio calculado uma vez só. `_valor_moeda` dá quanto 1 unidade rende em gemas por opção: em coins, o líquido ÷ câmbio × 0,85 (a troca paga outra taxa), como em `_escolher`. Sem preço rápido, a opção rápida usa o normal (`sem_rapido`).
 
 ### `analise/pokemon.py` (Fase 4)
 - **`Comparaveis`** dá o preço justo de um Pokémon.
@@ -537,10 +541,10 @@ Constantes de caminho: `SRC`, `RAIZ`, `CONFIG`, `DADOS`, `BANCO`, `LOG_ROBO`, `A
 
 ## 9. A página (`src/web/`)
 
-- **`index.html`:** o cabeçalho tem as abas (Mercado, Sinais, Montagem, Pokémon), o seletor de moeda, o botão de som e o status.
+- **`index.html`:** o cabeçalho tem as abas (Mercado, Sinais, Montagem, Pokémon, Quero vender), o seletor de moeda, o botão de som e o status.
   - Cada aba é uma `<section id="aba-…" class="aba-corpo">`.
   - Na aba Pokémon, as sub-abas são `data-pksub` (buscar, evolucao, pvp, padroes, vendas) e os painéis são `id="pk-…"`.
-  - A janela do botão vender é `#venda-fundo`.
+  - A janela do botão vender é `#venda-fundo`. O botão `#venda-cesta` dela põe o item na lista da aba Quero vender.
 - **`app.js`:** um arquivo só, dividido em seções por comentários `// ------ nome`.
   - **ícones:** `IMG`, `CATEGORIAS`, `img()`;
   - **formatação:** `fmtNum`, `htmlPreco`, `htmlVar`, `usd`, `classeRaridade` e `api()`, o fetch que lança erro com a mensagem do servidor;
@@ -558,6 +562,7 @@ Constantes de caminho: `SRC`, `RAIZ`, `CONFIG`, `DADOS`, `BANCO`, `LOG_ROBO`, `A
     - **estoque da loja:** `_estoque` dá, por balde, as unidades anunciadas na última foto da vitrine e as **entradas estimadas** = estoque agora − estoque do balde anterior + vendidas no meio (as duas moedas). Depois da última venda importada (`vendas_ate`) e nos buracos do export (`gap_before`, ver `_cobertura`), a conta fica `None`. O `saldo` (estoque agora − anterior) só precisa das fotos e sai mesmo assim; sem a foto do balde anterior, o gráfico mostra só um traço. Entrada negativa = saiu sem venda (cancelado ou vencido). O gráfico de baixo mostra o **saldo** (a variação do estoque = entradas − vendidas) com o zero no meio e a mesma escala para os dois lados (até 2× o 90º percentil; pico maior é cortado na borda, com ponta escura): verde = entrou mais do que saiu, vermelho = saiu mais;
   - **montagem:** `carregarMontagem`;
   - **vender:** `abrirVenda`, `desenharVenda`, `ligarVenda` e o estado em `venda`;
+  - **quero vender** (aba `cesta`): `ligarCesta`, `mostrarCesta`, `carregarCesta`, `desenharCesta`, `desenharTotalCesta` e o estado em `cesta`. As linhas (item, quantidade, conta opcional e a moeda, se ele trocou a indicada) ficam no `localStorage` (`pokeidle.cesta`). O preço de 1 unidade vem de `POST /api/cesta` e fica em `cesta.precos`; a soma (rápido, normal, paciente e, com contas, o normal por conta) é feita no navegador a cada número digitado. Os nomes do campo vêm de `GET /api/catalogo`, e um nome fora dele é recusado;
   - **sinais:** `carregarSinais`, `desenharSinais`, `ligarSinais`; `postar()` para os POST;
   - **aviso sonoro:** `checarAlertasNovos` (polling), `tocar` (WebAudio), `mostrarAviso`;
   - **PvP:** `analisarPvp(e, forcar)` (o botão `#pvp-forcar` manda `forcar=1`), `desenharPvp`, `ligarPvp`, `haQuanto`. O nick fica no `localStorage` (`pvp_nick`);

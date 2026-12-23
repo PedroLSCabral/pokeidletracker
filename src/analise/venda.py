@@ -371,16 +371,8 @@ def _montagem(con, nome: str, gems: dict, montagens: dict, raridades: list, t: i
             "vantagem_sem_raras": round((ev_comum / dez - 1) * 100, 1) if dez else None, "sem_preco": falta}
 
 
-def analisar(con, nome: str, qtd: int = 1, montagens: dict | None = None, raridades: list | None = None) -> dict:
-    t = int(time.time() * 1000)
-    qtd = max(1, int(qtd))
-    vit = _vitrine(con, nome, t)
-    inicio = inicio_coleta(con)
-    gems = analisar_moeda(con, nome, "gems", qtd, t, vit, inicio)
-    coins = analisar_moeda(con, nome, "coins", qtd, t, vit, inicio)
-    cb = cambio(con, t)
-
-    # ------------------------------------------------ em qual moeda
+def _escolher(gems: dict, coins: dict, cb: dict) -> dict:
+    """Em qual moeda vender, com o motivo e o valor de 1 unidade em coins já convertido em gemas."""
     escolha = {"moeda": "gems", "motivo": "", "coins_em_gemas": None, "vantagem_coins": None}
     eq = None
     g_ok = gems.get("tem_mercado") and "normal" in gems.get("opcoes", {})
@@ -415,6 +407,19 @@ def analisar(con, nome: str, qtd: int = 1, montagens: dict | None = None, rarida
         escolha.update(moeda="coins", motivo="Este item quase não é vendido em gemas.")
     else:
         escolha.update(moeda=None, motivo="Sem vendas nem anúncios deste item para analisar.")
+    return escolha
+
+
+def analisar(con, nome: str, qtd: int = 1, montagens: dict | None = None, raridades: list | None = None) -> dict:
+    t = int(time.time() * 1000)
+    qtd = max(1, int(qtd))
+    vit = _vitrine(con, nome, t)
+    inicio = inicio_coleta(con)
+    gems = analisar_moeda(con, nome, "gems", qtd, t, vit, inicio)
+    coins = analisar_moeda(con, nome, "coins", qtd, t, vit, inicio)
+    cb = cambio(con, t)
+
+    escolha = _escolher(gems, coins, cb)
     for a in (gems, coins):
         if a.get("tem_mercado"):
             a["quando"] = _quando(a)
@@ -428,3 +433,48 @@ def analisar(con, nome: str, qtd: int = 1, montagens: dict | None = None, rarida
             "gems": gems, "coins": coins, "taxa": TAXA, "usd_por_gema": USD_POR_GEMA,
             "montagem": _montagem(con, nome, gems, montagens or {}, raridades or [], t),
             "estoque_unidades": vit.get("unidades"), "anuncios": vit.get("anuncios"), "estoque_dias": estoque_dias}
+
+
+# ---------------------------------------------------------------- lista "quero vender"
+
+MAX_CESTA = 60     # itens diferentes numa lista: cada um custa duas análises de moeda
+
+
+def _valor_moeda(a: dict, moeda: str, cpg: float | None) -> dict | None:
+    """Quanto 1 unidade rende em gemas, por opção de preço, vendendo nesta moeda. Em coins, o líquido
+    vira gemas pelo câmbio e paga mais uma taxa (a venda que troca os coins por gemas), como em `_escolher`."""
+    op = a.get("opcoes") or {}
+    if not a.get("tem_mercado") or "normal" not in op:
+        return None
+    if moeda == "coins" and not cpg:
+        return None
+    conv = (lambda v: v) if moeda == "gems" else (lambda v: v / cpg * (1 - TAXA))
+    out = {"preco": {}, "gemas_un": {}, "sem_rapido": "rapido" not in op}
+    for k in ("rapido", "normal", "paciente"):
+        o = op.get(k) or op["normal"]          # sem preço rápido (menor anúncio baixo demais): conta o normal
+        out["preco"][k] = o["preco"]
+        out["gemas_un"][k] = round(conv(o["liquido_un"]), 3)
+    out["unidades_dia"] = a.get("unidades_dia")
+    out["fino"] = a.get("fino")
+    q = _quando(a)
+    out["quando"] = {"acao": q["acao"], "titulo": q["titulo"]}
+    return out
+
+
+def cesta(con, nomes: list[str]) -> dict:
+    """Vários itens de uma vez, para somar quanto tudo daria em gemas. Devolve, por item, o valor de
+    1 unidade nas duas moedas (coins já convertido em gemas) e a moeda indicada; a quantidade fica no
+    navegador, que multiplica e soma sem pedir de novo a cada número digitado."""
+    t = int(time.time() * 1000)
+    inicio = inicio_coleta(con)
+    cb = cambio(con, t)
+    cpg = cb["coins_por_gema"]
+    itens = {}
+    for nome in list(dict.fromkeys(n for n in nomes if n))[:MAX_CESTA]:
+        vit = _vitrine(con, nome, t)
+        gems = analisar_moeda(con, nome, "gems", 1, t, vit, inicio)
+        coins = analisar_moeda(con, nome, "coins", 1, t, vit, inicio)
+        esc = _escolher(gems, coins, cb)
+        itens[nome] = {"indicada": esc["moeda"], "motivo": esc["motivo"],
+                       "gems": _valor_moeda(gems, "gems", cpg), "coins": _valor_moeda(coins, "coins", cpg)}
+    return {"agora": t, "itens": itens, "cambio": cb, "taxa": TAXA, "usd_por_gema": USD_POR_GEMA}

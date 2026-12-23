@@ -14,6 +14,7 @@
     <button class="aba" data-aba="sinais" role="tab">Sinais</button>
     <button class="aba" data-aba="montagem" role="tab">Montagem</button>
     <button class="aba" data-aba="pokemon" role="tab">Pokémon</button>
+    <button class="aba" data-aba="cesta" role="tab">Quero vender</button>
   </nav>
   <div class="moeda-toggle" role="group" aria-label="Moeda">
     <button class="btn-moeda ativa" data-moeda="gems"><span class="ico" data-ico="gema"></span>Gemas</button>
@@ -280,12 +281,43 @@
       </div>
     </div>
   </section>
+
+  <!-- QUERO VENDER (lista de itens para somar em gemas) -->
+  <section id="aba-cesta" class="aba-corpo hidden">
+    <div class="cesta-grid">
+      <div class="janela">
+        <div class="janela-titulo">Quero vender <span class="sub" id="cesta-sub"></span></div>
+        <div class="janela-corpo">
+          <p class="explica">Junte o que quer vender (o farm das suas contas, por exemplo) e veja quanto tudo dá em <b>gemas</b>, já sem a taxa de 15%. Cada item sai na moeda indicada pelo botão vender; um item que rende mais em coins entra pelo valor em gemas depois de trocar os coins (mais 15%). A lista fica salva neste navegador.</p>
+          <form class="cesta-form" id="cesta-form" autocomplete="off">
+            <input id="cesta-item" class="campo" list="cesta-catalogo" placeholder="item… (digite para buscar)" required>
+            <input id="cesta-qtd" class="campo" type="number" min="1" step="1" placeholder="quantas" required>
+            <input id="cesta-conta" class="campo" list="cesta-contas" placeholder="conta (opcional)" maxlength="30">
+            <button class="btn-primario" type="submit">Adicionar</button>
+          </form>
+          <datalist id="cesta-catalogo"></datalist>
+          <datalist id="cesta-contas"></datalist>
+          <p class="aviso hidden" id="cesta-erro"></p>
+          <div class="tabela-wrap" style="max-height:none"><table class="tabela" id="cesta-tabela"></table></div>
+          <div class="cesta-acoes">
+            <button class="chip" type="button" id="cesta-atualizar" title="Busca os preços de novo">atualizar preços</button>
+            <button class="chip" type="button" id="cesta-limpar">limpar a lista</button>
+          </div>
+        </div>
+      </div>
+      <div class="janela">
+        <div class="janela-titulo">Quanto tudo daria</div>
+        <div class="janela-corpo" id="cesta-total"></div>
+      </div>
+    </div>
+  </section>
 </main>
 
 <div class="modal-fundo hidden" id="venda-fundo">
   <section class="janela modal" id="venda" role="dialog" aria-modal="true" aria-labelledby="venda-nome">
     <div class="janela-titulo"><span class="ico ico-grande" id="venda-ico"></span>Vender <span id="venda-nome"></span>
       <label class="venda-qtd">quantas <input id="venda-qtd" class="campo" type="number" min="1" step="1" value="1"></label>
+      <button class="chip" id="venda-cesta" title="Põe este item, com a quantidade ao lado, na lista da aba Quero vender">+ quero vender</button>
       <button class="chip" id="venda-fechar" title="Fechar (Esc)">fechar</button>
     </div>
     <div class="janela-corpo" id="venda-corpo"></div>

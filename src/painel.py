@@ -700,6 +700,30 @@ def api_venda(con, nome: str, qtd: int) -> dict:
     return d
 
 
+def post_cesta(con, b: dict) -> dict:
+    """Lista "quero vender": o valor em gemas de cada item, para o navegador somar (venda.cesta)."""
+    nomes = b.get("nomes")
+    if not isinstance(nomes, list):
+        raise ValueError("mande {nomes: [...]}")
+    d = venda.cesta(con, [str(n).strip()[:80] for n in nomes if isinstance(n, str)])
+    icones = mapa_icones(con)
+    for nome, it in d["itens"].items():
+        it["icone"] = icones.get(nome, ICONE_GENERICO)
+    return d
+
+
+def api_catalogo(con) -> dict:
+    """Todos os itens que o painel conhece (os da vitrine e os que já venderam), para escolher na lista."""
+    icones = mapa_icones(con)
+    nomes = {r[0] for r in con.execute("SELECT nome FROM itens")}
+    nomes |= {r[0] for r in con.execute("SELECT DISTINCT base_name FROM trades WHERE kind = 'item'")}
+    vendas = dict(con.execute("SELECT base_name, COUNT(*) FROM trades WHERE kind = 'item' GROUP BY 1").fetchall())
+    itens = [{"nome": n, "icone": icones.get(n, ICONE_GENERICO), "categoria": categoria(n), "vendas": vendas.get(n, 0)}
+             for n in nomes if n]
+    itens.sort(key=lambda i: (-i["vendas"], i["nome"]))
+    return {"itens": itens}
+
+
 def api_alertas_novos(con, desde_ms: int) -> dict:
     """Para o aviso sonoro da página: os alertas gravados pelo robô depois do horário `desde_ms`.
     (Pelo horário e não pelo id: o SQLite pode reaproveitar ids de linhas apagadas.)"""
@@ -857,6 +881,8 @@ class Handler(BaseHTTPRequestHandler):
                                                      int(float(q.get("de", 0))), int(float(q.get("ate", 0)))))
                 if url.path == "/api/montagem":
                     return self._json(api_montagem(con))
+                if url.path == "/api/catalogo":
+                    return self._json(api_catalogo(con))
                 if url.path == "/api/pokemon":
                     return self._json(api_pokemon(con, q.get("busca", "").strip()[:40], q.get("moeda", ""),
                                                   q.get("shiny") == "1", min(int(q.get("limite", 200)), 1000)))
@@ -924,6 +950,7 @@ class Handler(BaseHTTPRequestHandler):
                  "/api/regras/alternar": lambda c, b: post_regra_acao(c, b, "alternar"),
                  "/api/alertas/testar": post_testar,
                  "/api/prey": post_prey,
+                 "/api/cesta": post_cesta,
                  "/api/pk/loja/atualizar": lambda c, b: lojapk.pedir_leitura(c, _agora_robo())}
         fn = rotas.get(urlparse(self.path).path)
         if not fn:

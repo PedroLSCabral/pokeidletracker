@@ -1005,6 +1005,13 @@ function desenharVenda() {
 function ligarVenda() {
   $('#det-vender').addEventListener('click', () => estado.item && abrirVenda(estado.item));
   $('#venda-fechar').addEventListener('click', fecharVenda);
+  $('#venda-cesta').addEventListener('click', (e) => {
+    if (!venda.nome) return;
+    adicionarCesta(venda.nome, venda.qtd);
+    delete cesta.precos[venda.nome];       // o preço novo vem na próxima vez que a aba abrir
+    e.target.textContent = `✓ ${nf(0).format(venda.qtd)} na lista`;
+    setTimeout(() => { e.target.textContent = '+ quero vender'; }, 2000);
+  });
   $('#venda-fundo').addEventListener('click', (e) => { if (e.target.id === 'venda-fundo') fecharVenda(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && venda.nome) fecharVenda(); });
   $('#venda-qtd').addEventListener('input', (e) => {
@@ -1028,6 +1035,217 @@ function ligarVenda() {
       }
     }
   });
+}
+
+// ------------------------------------------------------------------ quero vender (lista para somar em gemas)
+// As linhas (item, quantidade, conta, moeda escolhida) ficam no localStorage; os preços vêm de
+// POST /api/cesta, um valor por unidade, e a soma é feita aqui a cada número digitado.
+const CESTA_CHAVE = 'pokeidle.cesta';
+const cesta = { linhas: [], precos: {}, catalogo: null, carregando: false, erro: '' };
+const NOME_MOEDA = { gems: 'gemas', coins: 'coins' };
+
+function lerCesta() {
+  try {
+    const v = JSON.parse(localStorage.getItem(CESTA_CHAVE) || '[]');
+    cesta.linhas = Array.isArray(v) ? v.filter((l) => l && typeof l.nome === 'string' && l.qtd >= 1) : [];
+  } catch { cesta.linhas = []; }
+}
+const gravarCesta = () => localStorage.setItem(CESTA_CHAVE, JSON.stringify(cesta.linhas));
+
+/** Soma na linha do mesmo item e conta, ou cria uma nova. */
+function adicionarCesta(nome, qtd, conta = '') {
+  nome = nome.trim();
+  conta = conta.trim();
+  qtd = Math.floor(Number(qtd));
+  if (!nome || !(qtd >= 1)) return;
+  const l = cesta.linhas.find((x) => x.nome === nome && (x.conta || '') === conta);
+  if (l) l.qtd += qtd;
+  else cesta.linhas.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), nome, qtd, conta, moeda: null });
+  gravarCesta();
+}
+
+async function carregarCatalogo() {
+  if (cesta.catalogo) return;
+  try {
+    cesta.catalogo = (await api('/api/catalogo')).itens;
+    $('#cesta-catalogo').innerHTML = cesta.catalogo.map((i) => `<option value="${esc(i.nome)}"></option>`).join('');
+  } catch { /* sem catálogo, o campo aceita o nome digitado */ }
+}
+
+async function carregarCesta(forcar = false) {
+  const faltam = [...new Set(cesta.linhas.map((l) => l.nome))].filter((n) => forcar || !(n in cesta.precos));
+  desenharCesta();
+  if (!faltam.length) return;
+  cesta.carregando = true;
+  desenharCesta();
+  try {
+    const d = await postar('/api/cesta', { nomes: faltam });
+    Object.assign(cesta.precos, d.itens);
+    cesta.cambio = d.cambio;
+    cesta.agora = d.agora;
+    cesta.erro = '';
+  } catch (e) {
+    cesta.erro = `Não deu para buscar os preços: ${e.message}`;
+  } finally {
+    cesta.carregando = false;
+    desenharCesta();
+  }
+}
+
+/** Moeda usada na linha: a que ele escolheu, senão a indicada, senão a que tiver preço. */
+function moedaLinha(l, p) {
+  for (const m of [l.moeda, p?.indicada, 'gems', 'coins']) if (m && p?.[m]) return m;
+  return null;
+}
+
+function valorLinha(l) {
+  const p = cesta.precos[l.nome];
+  const m = moedaLinha(l, p);
+  if (!m) return { p, m: null };
+  const v = p[m];
+  const tot = Object.fromEntries(['rapido', 'normal', 'paciente'].map((k) => [k, v.gemas_un[k] * l.qtd]));
+  return { p, m, v, tot };
+}
+
+function desenharCesta() {
+  const tab = $('#cesta-tabela');
+  if (!tab) return;
+  $('#cesta-erro').textContent = cesta.erro;
+  $('#cesta-erro').classList.toggle('hidden', !cesta.erro);
+  const contas = [...new Set(cesta.linhas.map((l) => l.conta).filter(Boolean))];
+  $('#cesta-contas').innerHTML = contas.map((c) => `<option value="${esc(c)}"></option>`).join('');
+  $('#cesta-sub').textContent = cesta.linhas.length ? `${cesta.linhas.length} linha(s)` : '';
+  if (!cesta.linhas.length) {
+    tab.innerHTML = '<tr><td class="vazio">A lista está vazia. Escolha um item, a quantidade e clique em Adicionar.</td></tr>';
+    $('#cesta-total').innerHTML = '<div class="vazio">Adicione itens para ver o total.</div>';
+    return;
+  }
+  const comConta = contas.length > 0;
+  const icone = (n) => cesta.precos[n]?.icone || (cesta.catalogo || []).find((i) => i.nome === n)?.icone;
+  const linhas = cesta.linhas.map((l) => {
+    const { p, m, v, tot } = valorLinha(l);
+    let preco = '<td class="num">—</td><td class="num">—</td><td></td>';
+    if (!p) preco = `<td class="num aviso" colspan="3">${cesta.carregando ? 'buscando…' : 'sem preço'}</td>`;
+    else if (!m) preco = `<td class="num aviso" colspan="3" title="Sem vendas nem anúncios recentes deste item. ${esc(p.motivo)}">sem preço</td>`;
+    else {
+      const opcoes = ['gems', 'coins'].map((mo) => `<option value="${mo}" ${mo === m ? 'selected' : ''} ${p[mo] ? '' : 'disabled'}>${NOME_MOEDA[mo]}${mo === p.indicada ? ' ★' : ''}</option>`).join('');
+      const q = v.quando;
+      preco = `
+        <td><select class="campo cesta-moeda" data-cmoeda="${l.id}" title="★ = moeda indicada. ${esc(p.motivo)}">${opcoes}</select></td>
+        <td class="num">${htmlPreco(v.preco.normal, m)}${v.fino ? ' <span class="tag" title="Quase não vende nesta moeda: o preço vem da média de 7 dias do jogo">fino</span>' : ''}</td>
+        <td class="num"><b>${htmlPreco(tot.normal, 'gems')}</b>${q && q.acao !== 'tanto_faz' && q.acao !== 'sem_dados' ? `<div class="aviso" style="padding:0">${esc(q.titulo.split(':')[0])}</div>` : ''}</td>`;
+    }
+    return `<tr>
+      <td><span class="ico">${img(icone(l.nome))}</span>${esc(l.nome)}</td>
+      ${comConta ? `<td>${esc(l.conta || '—')}</td>` : ''}
+      <td class="num"><input class="campo cesta-qtd" type="number" min="1" step="1" value="${l.qtd}" data-cqtd="${l.id}"></td>
+      ${preco}
+      <td><button class="chip" data-ctirar="${l.id}" title="Tirar da lista">×</button></td>
+    </tr>`;
+  }).join('');
+  tab.innerHTML = `<tr><th>Item</th>${comConta ? '<th>Conta</th>' : ''}<th class="num">Quantas</th><th>Vender em</th>
+      <th class="num" title="Preço normal de anúncio por unidade, na moeda da linha">Anunciar a (un.)</th>
+      <th class="num" title="O que recebe pelo preço normal, já sem a taxa; coins convertidos em gemas">Recebe em gemas</th><th></th></tr>${linhas}`;
+  desenharTotalCesta(contas);
+}
+
+function desenharTotalCesta(contas) {
+  const soma = { rapido: 0, normal: 0, paciente: 0 };
+  const porConta = {};
+  const semPreco = [];
+  let emCoins = 0, semRapido = 0;
+  for (const l of cesta.linhas) {
+    const { p, m, v, tot } = valorLinha(l);
+    if (!m) { if (p || !cesta.carregando) semPreco.push(l.nome); continue; }
+    for (const k in soma) soma[k] += tot[k];
+    const c = l.conta || 'sem conta';
+    porConta[c] = (porConta[c] || 0) + tot.normal;
+    if (m === 'coins') emCoins++;
+    if (v.sem_rapido) semRapido++;
+  }
+  const tile = (rot, val, det) => `<div class="tile"><div class="rot">${rot}</div><div class="val">${htmlPreco(val, 'gems')}</div><div class="det">${det}</div></div>`;
+  let h = `<div class="cesta-total-grande">${htmlPreco(soma.normal, 'gems')}<span class="aviso">≈ ${usd(soma.normal)} · pelo preço normal</span></div>
+    <div class="tiles">
+      ${tile('Rápido', soma.rapido, `1º da fila · ${usd(soma.rapido)}`)}
+      ${tile('Normal', soma.normal, `vendas recentes · ${usd(soma.normal)}`)}
+      ${tile('Paciente', soma.paciente, `esperando comprador · ${usd(soma.paciente)}`)}
+    </div>`;
+  if (contas.length) {
+    h += `<div class="caixa"><h3>Por conta (normal)</h3><table class="tabela">${Object.entries(porConta).sort((a, b) => b[1] - a[1])
+      .map(([c, g]) => `<tr><td>${esc(c)}</td><td class="num">${htmlPreco(g, 'gems')}</td><td class="num">${usd(g)}</td></tr>`).join('')}</table></div>`;
+  }
+  const notas = [`Já sem a taxa de 15% do mercado (em gemas o jogo arredonda a taxa para cima, unidade por unidade).`];
+  if (emCoins) notas.push(`${emCoins} item(ns) entram vendidos em coins e convertidos em gemas${cesta.cambio?.coins_por_gema ? ` a ${fmtNum(cesta.cambio.coins_por_gema, 'coins')} coins por gema` : ''}, com mais 15% da troca.`);
+  if (semRapido) notas.push(`${semRapido} item(ns) sem preço rápido (o menor anúncio está baixo demais): no Rápido entram pelo normal.`);
+  if (semPreco.length) notas.push(`Fora da conta, sem preço: ${esc([...new Set(semPreco)].join(', '))}.`);
+  if (cesta.carregando) notas.push('Buscando preços…');
+  else if (cesta.agora) notas.push(`Preços de ${fDiaHora.format(cesta.agora)}.`);
+  h += notas.map((n) => `<p class="aviso">${n}</p>`).join('');
+  $('#cesta-total').innerHTML = h;
+}
+
+function ligarCesta() {
+  lerCesta();
+  $('#cesta-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const nome = $('#cesta-item').value.trim();
+    // O nome precisa bater com um item conhecido (sem diferença de maiúsculas), para o preço achar o item.
+    const certo = (cesta.catalogo || []).find((i) => i.nome.toLowerCase() === nome.toLowerCase());
+    if (cesta.catalogo && !certo) {
+      cesta.erro = `Não conheço o item "${nome}". Escolha um nome da lista que aparece ao digitar.`;
+      desenharCesta();
+      return;
+    }
+    cesta.erro = '';
+    adicionarCesta(certo ? certo.nome : nome, $('#cesta-qtd').value, $('#cesta-conta').value);
+    $('#cesta-item').value = '';
+    $('#cesta-qtd').value = '';
+    $('#cesta-item').focus();
+    carregarCesta();
+  });
+  $('#cesta-tabela').addEventListener('input', (e) => {
+    const q = e.target.closest('[data-cqtd]');
+    if (!q) return;
+    const l = cesta.linhas.find((x) => x.id === q.dataset.cqtd);
+    const v = Math.floor(Number(q.value));
+    if (!l || !(v >= 1)) return;
+    l.qtd = v;
+    gravarCesta();
+    desenharTotalCesta([...new Set(cesta.linhas.map((x) => x.conta).filter(Boolean))]);
+    // Só o total muda: redesenhar a tabela tiraria o cursor do campo. A célula "recebe" segue no próximo desenho.
+    const td = q.closest('tr').querySelector('td.num b');
+    const { tot } = valorLinha(l);
+    if (td && tot) td.innerHTML = htmlPreco(tot.normal, 'gems');
+  });
+  $('#cesta-tabela').addEventListener('change', (e) => {
+    const s = e.target.closest('[data-cmoeda]');
+    if (s) {
+      const l = cesta.linhas.find((x) => x.id === s.dataset.cmoeda);
+      if (l) { l.moeda = s.value; gravarCesta(); desenharCesta(); }
+      return;
+    }
+    if (e.target.closest('[data-cqtd]')) desenharCesta();   // ao sair do campo, a quantidade inválida volta
+  });
+  $('#cesta-tabela').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ctirar]');
+    if (!b) return;
+    cesta.linhas = cesta.linhas.filter((x) => x.id !== b.dataset.ctirar);
+    gravarCesta();
+    desenharCesta();
+  });
+  $('#cesta-atualizar').addEventListener('click', () => carregarCesta(true));
+  $('#cesta-limpar').addEventListener('click', () => {
+    if (!cesta.linhas.length || !confirm('Tirar todos os itens da lista?')) return;
+    cesta.linhas = [];
+    gravarCesta();
+    desenharCesta();
+  });
+}
+
+function mostrarCesta() {
+  carregarCatalogo();
+  // Preços com mais de 30 min são buscados de novo ao voltar para a aba.
+  carregarCesta(!!cesta.agora && Date.now() - cesta.agora > 30 * 60_000);
 }
 
 // ------------------------------------------------------------------ sinais (Fase 3)
@@ -2076,7 +2294,7 @@ async function carregarStatus() {
 
 // ------------------------------------------------------------------ navegação
 function mostrarAba(aba) {
-  if (!['mercado', 'sinais', 'montagem', 'pokemon'].includes(aba)) aba = 'mercado';
+  if (!['mercado', 'sinais', 'montagem', 'pokemon', 'cesta'].includes(aba)) aba = 'mercado';
   estado.aba = aba;
   $$('.abas .aba').forEach((b) => b.classList.toggle('ativa', b.dataset.aba === aba));
   $$('.aba-corpo').forEach((s) => s.classList.toggle('hidden', s.id !== 'aba-' + aba));
@@ -2085,6 +2303,7 @@ function mostrarAba(aba) {
   if (aba === 'sinais') carregarSinais();
   if (aba === 'montagem') carregarMontagem();
   if (aba === 'pokemon') mostrarSubPk(estado.pksub);
+  if (aba === 'cesta') mostrarCesta();
   if (aba === 'mercado' && estado.ultimoItem) desenharGraficos(estado.ultimoItem);
 }
 
@@ -2134,6 +2353,7 @@ function ligar() {
     if (b) selecionar(b.dataset.nome);
   });
   ligarVenda();
+  ligarCesta();
   const pk = () => { clearTimeout(tPk); tPk = setTimeout(carregarPokemon, 250); };
   $('#pk-busca').addEventListener('input', pk);
   $('#pk-moeda').addEventListener('change', pk);
