@@ -446,7 +446,7 @@ Constantes de caminho: `SRC`, `RAIZ`, `CONFIG`, `DADOS`, `BANCO`, `LOG_ROBO`, `A
   - **Confiança e horário:** `_confianca` fica baixa com menos de 3 dias de coleta. `_melhor_hora` só aparece com 3 dias ou mais.
   - **Montagem:** `_montagem` compara vender 10 fragmentos com o valor esperado de montar.
   - **`_escolher`** é a escolha da moeda, usada por `analisar` e por `cesta`.
-- **`cesta(con, nomes)`** (aba Quero vender): para cada item, as duas moedas com quantidade 1 e a moeda indicada, com o câmbio calculado uma vez só. `_valor_moeda` dá quanto 1 unidade rende em gemas por opção: em coins, o líquido ÷ câmbio × 0,85 (a troca paga outra taxa), como em `_escolher`. Sem preço rápido, a opção rápida usa o normal (`sem_rapido`).
+- **`cesta(con, nomes)`** (aba Quero vender): para cada item, as duas moedas com quantidade 1 e a moeda indicada, com o câmbio calculado uma vez só. `_valor_moeda` dá quanto 1 unidade rende em gemas por opção: em coins, o líquido ÷ câmbio × 0,85 (a troca paga outra taxa), como em `_escolher`. Sem preço rápido, a opção rápida usa o normal (`sem_rapido`). Quando `_escolher` indica coins só porque as gemas quase não vendem, mas as gemas rendem mais por unidade, a lista indica gemas: numa soma em gemas, o coins esconderia o valor do item.
 
 ### `analise/pokemon.py` (Fase 4)
 - **`Comparaveis`** dá o preço justo de um Pokémon.

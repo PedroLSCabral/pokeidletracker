@@ -475,6 +475,13 @@ def cesta(con, nomes: list[str]) -> dict:
         gems = analisar_moeda(con, nome, "gems", 1, t, vit, inicio)
         coins = analisar_moeda(con, nome, "coins", 1, t, vit, inicio)
         esc = _escolher(gems, coins, cb)
-        itens[nome] = {"indicada": esc["moeda"], "motivo": esc["motivo"],
-                       "gems": _valor_moeda(gems, "gems", cpg), "coins": _valor_moeda(coins, "coins", cpg)}
+        vg, vc = _valor_moeda(gems, "gems", cpg), _valor_moeda(coins, "coins", cpg)
+        indicada, motivo = esc["moeda"], esc["motivo"]
+        if indicada == "coins" and vg and vc and vg["gemas_un"]["normal"] > vc["gemas_un"]["normal"]:
+            # `_escolher` manda para coins quando as gemas quase não vendem, mesmo que o coins renda bem
+            # menos. Numa soma em gemas isso esconderia quase todo o valor do item: aqui fica a moeda que rende mais.
+            indicada = "gems"
+            motivo = (f"Rende mais em gemas ({_n(vg['gemas_un']['normal'], 1)} contra {_n(vc['gemas_un']['normal'], 3)} "
+                      "por unidade em coins já trocados), mas em gemas quase não vende: pode demorar.")
+        itens[nome] = {"indicada": indicada, "motivo": motivo, "gems": vg, "coins": vc}
     return {"agora": t, "itens": itens, "cambio": cb, "taxa": TAXA, "usd_por_gema": USD_POR_GEMA}
