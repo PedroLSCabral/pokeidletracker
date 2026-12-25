@@ -244,6 +244,8 @@ def main() -> None:
 
     # pythonw não tem console: erros da própria bandeja vão para um arquivo.
     sys.stdout = sys.stderr = _abrir_log("bandeja.log")
+    # Uma linha por partida: sem ela não dá para saber se o Windows chegou a ligar a bandeja no boot.
+    print(time.strftime("[%Y-%m-%d %H:%M:%S]"), f"bandeja ligada (pid {os.getpid()})", flush=True)
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)  # menu nítido em telas com escala
     except Exception:  # noqa: BLE001
@@ -399,4 +401,14 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        # Com pythonw um erro antes do log aberto sumiria sem rastro; grava no bandeja.log.
+        import traceback
+        try:
+            with _abrir_log("bandeja.log") as log:
+                log.write(time.strftime("[%Y-%m-%d %H:%M:%S] bandeja caiu:\n") + traceback.format_exc())
+        except OSError:
+            pass
+        raise
