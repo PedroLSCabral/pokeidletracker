@@ -443,7 +443,7 @@ def renovar_amostra_do_robo(con) -> str | None:
     """Chamado pelo robô: com a amostra de mais de 20 h e alguém usando o planejador, monta a de hoje, para a
     previsão nunca sair de times de dias atrás."""
     ms = amostra_ms(con)
-    if ms and time.time() - ms / 1000 < AMOSTRA_TTL_S - 4 * 3600:
+    if ms and time.time() - ms / 1000 < AMOSTRA_TTL_S - 4 * 3600 and "posicoes" in (ultima_amostra(con) or {}):
         return None
     r = con.execute("SELECT nick FROM pvp_planos ORDER BY ms DESC LIMIT 1").fetchone()
     if not r:
@@ -459,7 +459,7 @@ def amostra(con, R, nick: str = "", progresso=None, forcar: bool = False, logs: 
     rival) e os rivais das suas próprias partidas. Vale 24 h; `forcar` renova (no máximo 1 vez por hora)."""
     preparar(con)
     velha = ultima_amostra(con)
-    if velha and velha.get("times"):
+    if velha and velha.get("times") and "posicoes" in velha:    # a do formato antigo (sem a posição do rival) vence já
         idade = time.time() - velha["ms"] / 1000
         if idade < AMOSTRA_TTL_S and (not forcar or idade < AMOSTRA_FORCAR_MIN_S):
             return velha
