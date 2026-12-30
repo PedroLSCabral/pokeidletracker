@@ -1609,15 +1609,39 @@ function pljPokemon(x) {
   return `<div class="plj-pk${x.novo ? ' plj-novo' : ''}">${x.novo ? '<b>entra:</b> ' : ''}${esc(x.nome)} ${tags}<br>${det}</div>`;
 }
 
+// a faixa de 80% da previsão (reamostrando a amostra) e quantos times dela há perto
+function pljMargem(o) {
+  const m = o && o.margem && o.margem.length === 2 ? ` <span class="aviso">(80%: #${nf(0).format(o.margem[0])} a #${nf(0).format(o.margem[1])})</span>` : '';
+  return m;
+}
+function pljPerto(o) {
+  const p = o && o.perto;
+  if (!p) return '';
+  const txt = `${p.abaixo} times da amostra logo acima no ranking e ${p.acima} logo abaixo (÷1,3 a ×1,3)`;
+  return p.baixa ? `<span class="var desce">Poucos times perto dessa posição (${txt}): a previsão é menos firme.</span>` : txt;
+}
+function pljIdade(ms) {
+  if (!ms) return '';
+  const h = (Date.now() - ms) / 3600000;
+  return h < 1 ? `${Math.max(1, Math.round(h * 60))} min` : h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} dias`;
+}
+function pljAvisoAmostra(ms) {
+  const velha = ms && Date.now() - ms > 86400000;
+  $('#plj-renovar-rot').classList.toggle('plj-alerta', !!velha);
+  if (velha && !plj.renovarTocado) $('#plj-renovar').checked = true;
+  return velha ? `<p class="plj-velha"><b>A amostra de times do ranking tem ${pljIdade(ms)}</b> (de ${new Date(ms).toLocaleString('pt-BR')}). O ranking fica mais forte ao longo da semana e uma amostra velha deixa a previsão otimista (em 30/12 uma de 2 dias e meio errou ~700 posições). Marque <b>baixar os times de hoje</b> e clique em Recalcular.</p>` : '';
+}
+
 function pljOpcao(o, hoje, titulo) {
   const ganho = hoje && o.empata < hoje.empata ? ` <span class="var sobe">(hoje ${fmtPos(hoje.empata)})</span>` : '';
   return `<div class="caixa plj-op"><h3>${titulo}</h3>
     <div class="tiles">
-      <div class="tile"><div class="rot">Empata perto do</div><div class="val">${fmtPos(o.empata)}</div><div class="det">${ganho || 'rank equivalente'}</div></div>
+      <div class="tile"><div class="rot">Empata perto do</div><div class="val">${fmtPos(o.empata)}</div><div class="det">${o.margem && o.margem.length === 2 ? `80%: #${nf(0).format(o.margem[0])} a #${nf(0).format(o.margem[1])}` : ''}${ganho || ' rank equivalente'}</div></div>
       <div class="tile"><div class="rot">Gasto</div><div class="val">${nf(0).format(o.gasto)}</div><div class="det">sobram ${nf(0).format(o.sobra)} gemas</div></div>
       <div class="tile"><div class="rot">Sai do time</div><div class="val" style="font-size:15px">${esc(o.saem.join(', ') || '—')}</div><div class="det">taxa na amostra ${pct(o.taxa)}</div></div>
     </div>
     <div class="plj-time">${o.time.map(pljPokemon).join('')}</div>
+    ${o.perto ? `<p class="aviso">${pljPerto(o)}</p>` : ''}
     ${o.anuncios.length ? '<p class="aviso">Antes de comprar, confira no jogo se o anúncio tem o selo ▼ (passou pelo leilão de banidos: bate 10% menos para sempre). O banco não guarda isso.</p>' : ''}</div>`;
 }
 
@@ -1625,12 +1649,17 @@ function desenharPlanejar() {
   const d = plj.d;
   if (!d) return;
   const h = d.hoje;
-  $('#plj-sub').textContent = `${d.nick} · ${nf(0).format(d.orcamento)} gemas · ${new Date(d.ms).toLocaleString('pt-BR')} · ${d.segundos} s · amostra de ${d.amostra.times} times (#${d.amostra.de} a #${nf(0).format(d.amostra.ate)})`;
-  let html = '';
+  const am = d.amostra;
+  $('#plj-sub').textContent = `${d.nick} · ${nf(0).format(d.orcamento)} gemas · ${new Date(d.ms).toLocaleString('pt-BR')} · ${d.segundos} s`;
+  let html = pljAvisoAmostra(plj.amostraMs || am.ms);
+  html += `<p class="aviso">Referência: <b>${am.times} times reais do ranking</b> (#${nf(0).format(am.de)} a #${nf(0).format(am.ate)}), montada em ${new Date(am.ms).toLocaleString('pt-BR')} (há ${pljIdade(am.ms)})${am.rivais_seus ? `, com ${am.rivais_seus} rivais das suas partidas` : ''}${am.reforco ? ` e ${am.reforco} times a mais perto da previsão` : ''}. A posição prevista é a de hoje: o ranking fica mais forte durante a semana, e 50% de vitórias só mantém a posição jogando sem parar.${am.nova === false ? ' <span class="var desce">Amostra do formato antigo (posição do rival aproximada): marque "baixar os times de hoje".</span>' : ''}</p>`;
   const saiu = d.sairam_agora || [];
   if (saiu.length) html += `<p class="aviso"><span class="var desce">Saíram da loja desde esta recomendação:</span> ${saiu.map((x) => `${esc(x.nome)} #${x.id}`).join(', ')}. Clique em <b>Recalcular</b> para refazer com a loja de agora.</p>`;
   if ((d.sairam || []).length) html += `<p class="aviso">Desde a recomendação anterior saíram: ${d.sairam.map((x) => `${esc(x.nome)} #${x.id}`).join(', ')}.</p>`;
-  html += `<div class="caixa"><h3>Hoje: empata perto do ${fmtPos(h.empata)} <span class="aviso">(taxa ${pct(h.taxa)} na amostra; posição real ${d.rank.posicao ? '#' + nf(0).format(d.rank.posicao) : '—'})</span></h3>
+  const re = d.real;
+  html += `<div class="caixa"><h3>Hoje: empata perto do ${fmtPos(h.empata)}${pljMargem(h)} <span class="aviso">(taxa ${pct(h.taxa)} na amostra; posição real ${d.rank.posicao ? '#' + nf(0).format(d.rank.posicao) : '—'})</span></h3>
+    ${re ? `<p><b>Pelo resultado real</b> (${re.partidas} lutas deste time, ${re.vitorias} vitórias, contra a posição de hoje de cada rival): empata perto do <b>${fmtPos(re.empata)}</b>${pljMargem(re)}. <span class="aviso">Previsão do simulador: ${fmtPos(h.empata)}.</span></p>` : '<p class="aviso">Pelo resultado real: ainda poucas lutas deste time guardadas (precisa de 15).</p>'}
+    ${h.perto ? `<p class="aviso">${pljPerto(h)}</p>` : ''}
     <div class="plj-time">${h.time.map(pljPokemon).join('')}</div>
     <p class="aviso">${d.exatos.length} dos seus com stats exatos (achei o anúncio que você comprou); os outros medidos pelas suas partidas.${d.time_manual ? ' Time escolhido à mão.' : ''}</p></div>`;
   if (d.melhor) html += pljOpcao(d.melhor, h, `Melhor para ${nf(0).format(d.orcamento)} gemas`);
@@ -1645,7 +1674,7 @@ function desenharPlanejar() {
   let sob = '';
   if (d.sobra) {
     const a = d.sobra.entra.anuncio;
-    sob += `<p>Próxima troca com a sobra: <b>${esc(d.sobra.entra.nome)}</b> no lugar de ${esc(d.sobra.sai)} por ${nf(0).format(d.sobra.preco)} gemas → empata perto do ${fmtPos(d.sobra.empata)}.`;
+    sob += `<p>Próxima troca com a sobra: <b>${esc(d.sobra.entra.nome)}</b> no lugar de ${esc(d.sobra.sai)} por ${nf(0).format(d.sobra.preco)} gemas → empata perto do ${fmtPos(d.sobra.empata)}${pljMargem(d.sobra)}.`;
     if (a && a.caro) sob += ` <span class="var desce">Está bem acima do preço justo (~${nf(0).format(a.justo)}): melhor guardar as gemas.</span>`;
     else if (a && a.justo) sob += ` Preço justo ~${nf(0).format(a.justo)}.`;
     sob += a ? ` <span class="aviso">#${a.id} · ${venceEm(a.expira_ms)}</span></p>` : '</p>';
@@ -1687,9 +1716,12 @@ async function carregarPlanejar(iniciar = false) {
   let d;
   try {
     const p = { nick };
-    if (iniciar) Object.assign(p, { iniciar: 1, orcamento: $('#plj-orc').value, trocas: $('#plj-trocas').value });
+    if (iniciar) Object.assign(p, { iniciar: 1, orcamento: $('#plj-orc').value, trocas: $('#plj-trocas').value, renovar: $('#plj-renovar').checked ? 1 : 0 });
     d = await api('/api/pvp/planejar', p);
   } catch (err) { $('#plj-prog').innerHTML = `<p class="aviso">Não deu: ${esc(err.message)}</p>`; return; }
+  if (iniciar) { $('#plj-renovar').checked = false; plj.renovarTocado = false; }
+  plj.amostraMs = d.amostra_ms;
+  if (!d.ultimo && !plj.d) $('#plj-corpo').innerHTML = pljAvisoAmostra(d.amostra_ms);
   pljProgresso(d.trabalho, '#plj-prog');
   if (d.ultimo && (!plj.d || d.ultimo.ms !== plj.d.ms || iniciar === false)) {
     plj.d = d.ultimo;
@@ -1734,6 +1766,7 @@ async function carregarAcomp(iniciar = false) {
 
 function ligarPlanejar() {
   $('#plj-form').addEventListener('submit', (e) => { e.preventDefault(); carregarPlanejar(true); });
+  $('#plj-renovar').addEventListener('change', () => { plj.renovarTocado = true; });
   $('#plj-atualizar').addEventListener('click', () => carregarAcomp(true));
   $('#plj-marcar').addEventListener('click', async () => {
     const nick = $('#pvp-nick').value.trim();

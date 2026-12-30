@@ -389,6 +389,9 @@ def _partidas_pvp() -> None:
         r = planejar_pvp.coletar_do_robo(con)
         if r:
             log(f"PvP: acompanhamento do time ({r})")
+        r = planejar_pvp.renovar_amostra_do_robo(con)
+        if r:
+            log(f"PvP: {r}")
     except Exception as e:
         log(f"PvP: coleta das partidas falhou: {e!r}")
     finally:

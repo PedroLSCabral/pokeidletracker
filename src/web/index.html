@@ -231,6 +231,7 @@
             <label>Orçamento (gemas) <input id="plj-orc" class="campo" type="number" min="1" step="1" required placeholder="ex.: 3000"></label>
             <label title="Quantos Pokémon a busca pode trocar de uma vez">Trocar até <select id="plj-trocas" class="campo">
               <option value="1">1</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="5">5</option></select></label>
+            <label id="plj-renovar-rot" title="Baixa de novo os times do ranking (uns 4 min, 1,5 s entre pedidos no Tracker; no máximo 1 vez por hora). Sozinha, a amostra se renova 1 vez por dia."><input type="checkbox" id="plj-renovar"> baixar os times de hoje</label>
             <button class="btn-primario" type="submit" id="plj-ir">Planejar</button>
           </form>
           <p class="explica">Usa o <b>simulador de luta</b> do painel (o tabuleiro 5 contra 5 do jogo, com autoposicionar, alcance, passivas como a chuva e o Z-Move dos anúncios) contra times reais do ranking da semana, medidos pelas partidas no Tracker. O seu time é o da última partida (nick lá em cima). A primeira vez leva uns 5 min (o painel lê o ranking devagar, 1,5 s entre pedidos); depois, de 1 a 3 min. <b>Rank equivalente</b> = a posição em que o time empata (50%) com quem está lá.</p>

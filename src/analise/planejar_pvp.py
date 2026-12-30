@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import math
+import random
 import threading
 import time
 import traceback
@@ -36,9 +37,19 @@ from analise import simulador_pvp as sim
 
 PARTIDA_TTL_S = 30 * 86400          # o registro de uma partida não muda
 AMOSTRA_TTL_S = 24 * 3600
-PAGINAS_AMOSTRA = (0, 3, 7, 11, 15, 19, 25, 31, 39, 47, 55, 63)   # páginas de 50 do ladder (#1 a ~#3.200)
-JOGADORES_POR_PAGINA = 4
+AMOSTRA_FORCAR_MIN_S = 3600         # "renovar a amostra" à mão: no máximo 1 vez por hora
+LADDER_PAGINAS = 40                 # páginas de 100 do ranking (#1 a ~#4.000), para a posição de cada nick
+FAIXAS_AMOSTRA = ((1, 300, 3), (300, 700, 4), (700, 1000, 4), (1000, 1500, 6), (1500, 2000, 6),
+                  (2000, 2500, 5), (2500, 3300, 4), (3300, 4000, 3))   # (de, até, jogadores sorteados)
+PERTO_EXTRA = 12                    # jogadores a mais perto da sua posição (÷1,69 a ×1,69)
 PARTIDAS_POR_JOGADOR = 2
+PARTIDA_MAX_IDADE_S = 36 * 3600     # só partidas recentes: o ranking fica mais forte ao longo da semana
+RIVAIS_DO_DONO = 40                 # os rivais das suas últimas partidas entram na amostra
+JANELA_PERTO = 1.3                  # "perto" de uma posição: ÷1,3 a ×1,3
+DENSIDADE_MIN = 12                  # times de cada lado da previsão para confiar nela
+REFORCO_JOGADORES = 8               # jogadores a mais quando a previsão cai num buraco da amostra
+MARGEM_REAMOSTRAS = 100
+REAL_MIN_PARTIDAS = 15
 MAX_TROCAS = 5
 NSIM_TRIAGEM, NSIM_MEIO, NSIM_FINAL = 1, 2, 4
 RIVAIS_TRIAGEM = 36
@@ -325,62 +336,216 @@ def ajustar_meus(con, b: dict) -> dict:
 
 # ---------------------------------------------------------------- amostra do ranking
 
-def amostra(con, R, nick: str = "", progresso=None, forcar: bool = False) -> dict:
-    """Times reais de várias alturas do ladder, medidos pelo registro, com a posição de quem jogou."""
-    preparar(con)
-    r = con.execute("SELECT ms, json FROM pvp_amostra ORDER BY ms DESC LIMIT 1").fetchone()
-    if r and not forcar and time.time() - r[0] / 1000 < AMOSTRA_TTL_S:
-        d = json.loads(r[1])
-        if d.get("times"):
-            return d
-    vistos, times = set(), []
-    total = len(PAGINAS_AMOSTRA) * JOGADORES_POR_PAGINA
-    feito = 0
-    for pg in PAGINAS_AMOSTRA:
+def _ladder(con, progresso=None) -> tuple[dict, int]:
+    """Posição de cada nick no ranking de agora (páginas de 100, até ~#4.000), pelo cache de 1 h."""
+    pos: dict[str, int] = {}
+    ms = 0
+    for pg in range(LADDER_PAGINAS):
+        if progresso:
+            progresso(f"lendo o ranking de hoje (página {pg + 1} de {LADDER_PAGINAS})", pg, LADDER_PAGINAS)
         try:
-            lad = pvp.tracker(con, "ladder", pagina=pg, limite=50)
+            lad = pvp.tracker(con, "ladder", ttl_s=3600, pagina=pg, limite=100)
         except pvp.ErroPvP:
-            continue
+            break
         linhas = lad.get("linhas") or []
         if not linhas:
+            break
+        ms = max(ms, int(lad.get("_ms") or 0))
+        for j in linhas:
+            if j.get("nick") and j.get("posicao"):
+                pos.setdefault(j["nick"].lower(), int(j["posicao"]))
+    return pos, ms
+
+
+def _medir_jogadores(con, R, d: dict, nicks: list[tuple[str, int]], dono: str, progresso=None, rotulo="") -> int:
+    """Mede os times das partidas recentes de cada jogador (o dele e o do rival, com a posição de hoje de cada
+    um) e acrescenta em `d["times"]`. Devolve quantos times entraram."""
+    limite = time.strftime("%Y-%m-%dT%H:%M", time.gmtime(time.time() - PARTIDA_MAX_IDADE_S))
+    posicoes = d["posicoes"]
+    vistos = {(t.get("nick", ""), tuple(sorted(p["sid"] for p in t["time"]))) for t in d["times"]}
+    usados = set(d.setdefault("jogadores", []))
+    antes = len(d["times"])
+    for k, (nk, p) in enumerate(nicks):
+        if progresso:
+            progresso(f"medindo times do ranking{rotulo} (#{p}, {k + 1}/{len(nicks)})", k, len(nicks))
+        usados.add(nk.lower())
+        try:
+            ps = pvp.tracker(con, "partidas", ttl_s=1800, nick=nk)
+        except pvp.ErroPvP:
             continue
-        passo = max(1, len(linhas) // JOGADORES_POR_PAGINA)
-        for j in linhas[::passo][:JOGADORES_POR_PAGINA]:
-            feito += 1
-            if progresso:
-                progresso(f"medindo times do ranking (#{j.get('posicao')}, {feito}/{total})", feito, total)
-            if j.get("nick", "").lower() == nick.lower():
+        n = 0
+        for x in ps.get("partidas") or []:
+            if n >= PARTIDAS_POR_JOGADOR:
+                break
+            if (x.get("em") or "") < limite:
                 continue
-            try:
-                ps = pvp.tracker(con, "partidas", ttl_s=12 * 3600, nick=j["nick"])
-            except pvp.ErroPvP:
+            if len((x.get("eu") or {}).get("pks") or []) != 5 or len((x.get("ele") or {}).get("pks") or []) != 5:
                 continue
-            n = 0
-            for x in ps.get("partidas") or []:
-                if n >= PARTIDAS_POR_JOGADOR:
-                    break
-                if len((x.get("eu") or {}).get("pks") or []) != 5 or len((x.get("ele") or {}).get("pks") or []) != 5:
+            L = partida(con, nk, x["em"])
+            if not L or not _cinco(L):
+                continue
+            m = sim.medir_partida(R, L)
+            if not m:
+                continue
+            n += 1
+            for lado, t in enumerate(m):
+                quem = ((L["eu"] if lado == 0 else L["ele"]).get("nick") or "").lower()
+                q = posicoes.get(quem)
+                chave = (quem, tuple(sorted(z["sid"] for z in t)))
+                if not q or quem == dono or chave in vistos:
                     continue
-                L = partida(con, j["nick"], x["em"])
-                if not L or not _cinco(L):
-                    continue
-                m = sim.medir_partida(R, L)
-                if not m:
-                    continue
-                n += 1
-                for lado, t in enumerate(m):
-                    quem = (L["eu"] if lado == 0 else L["ele"]).get("nick", "")
-                    chave = (quem.lower(), tuple(sorted(p["sid"] for p in t)))
-                    if quem.lower() == nick.lower() or chave in vistos:
-                        continue
-                    vistos.add(chave)
-                    times.append({"pos": int(j["posicao"]), "time": t})
-    d = {"ms": _agora_ms(), "times": times}
-    if times:
-        con.execute("INSERT OR REPLACE INTO pvp_amostra (ms, json) VALUES (?,?)", (d["ms"], json.dumps(d)))
-        con.execute("DELETE FROM pvp_amostra WHERE ms < ?", (d["ms"] - 7 * 86400_000,))
-        con.commit()
+                vistos.add(chave)
+                d["times"].append({"pos": q, "time": t, "nick": quem})
+    d["jogadores"] = sorted(usados)
+    return len(d["times"]) - antes
+
+
+def _rivais_do_dono(R, d: dict, logs: list[dict], dono: str) -> int:
+    """Os rivais reais das suas últimas partidas (posição de hoje): caem bem perto de onde você está."""
+    limite = time.strftime("%Y-%m-%dT%H:%M", time.gmtime(time.time() - PARTIDA_MAX_IDADE_S))
+    vistos = {(t.get("nick", ""), tuple(sorted(p["sid"] for p in t["time"]))) for t in d["times"]}
+    antes = len(d["times"])
+    for L in [L for L in logs if L["em"] >= limite][-RIVAIS_DO_DONO:]:
+        quem = (L["ele"].get("nick") or "").lower()
+        q = d["posicoes"].get(quem)
+        if not q or quem == dono:
+            continue
+        m = sim.medir_partida(R, L)
+        if not m:
+            continue
+        chave = (quem, tuple(sorted(z["sid"] for z in m[1])))
+        if chave in vistos:
+            continue
+        vistos.add(chave)
+        d["times"].append({"pos": q, "time": m[1], "nick": quem, "rival": True})
+    return len(d["times"]) - antes
+
+
+def _guardar_amostra(con, d: dict) -> None:
+    con.execute("INSERT OR REPLACE INTO pvp_amostra (ms, json) VALUES (?,?)", (d["ms"], json.dumps(d)))
+    con.execute("DELETE FROM pvp_amostra WHERE ms < ?", (d["ms"] - 7 * 86400_000,))
+    con.commit()
+
+
+def ultima_amostra(con) -> dict | None:
+    preparar(con)
+    r = con.execute("SELECT json FROM pvp_amostra ORDER BY ms DESC LIMIT 1").fetchone()
+    return json.loads(r[0]) if r else None
+
+
+def amostra_ms(con) -> int | None:
+    """Quando a amostra mais nova foi montada (sem carregar o JSON)."""
+    preparar(con)
+    return con.execute("SELECT MAX(ms) FROM pvp_amostra").fetchone()[0]
+
+
+def renovar_amostra_do_robo(con) -> str | None:
+    """Chamado pelo robô: com a amostra de mais de 20 h e alguém usando o planejador, monta a de hoje, para a
+    previsão nunca sair de times de dias atrás."""
+    ms = amostra_ms(con)
+    if ms and time.time() - ms / 1000 < AMOSTRA_TTL_S - 4 * 3600:
+        return None
+    r = con.execute("SELECT nick FROM pvp_planos ORDER BY ms DESC LIMIT 1").fetchone()
+    if not r:
+        return None
+    with _cpu:
+        d = amostra(con, sim.regras(), r[0], forcar=True, logs=partidas_guardadas(con, r[0]))
+    return f"amostra do ranking renovada ({len(d['times'])} times)"
+
+
+def amostra(con, R, nick: str = "", progresso=None, forcar: bool = False, logs: list[dict] | None = None) -> dict:
+    """A referência do rank equivalente: times reais do ranking de HOJE, com a posição de hoje de quem usa.
+    Jogadores sorteados por faixa (mais perto da sua posição), 2 partidas recentes de cada (o time dele e o do
+    rival) e os rivais das suas próprias partidas. Vale 24 h; `forcar` renova (no máximo 1 vez por hora)."""
+    preparar(con)
+    velha = ultima_amostra(con)
+    if velha and velha.get("times"):
+        idade = time.time() - velha["ms"] / 1000
+        if idade < AMOSTRA_TTL_S and (not forcar or idade < AMOSTRA_FORCAR_MIN_S):
+            return velha
+    dono = nick.lower()
+    posicoes, ladder_ms = _ladder(con, progresso)
+    if not posicoes:
+        if velha and velha.get("times"):
+            return velha                    # o Tracker não respondeu: fica a velha (a tela avisa a idade)
+        raise pvp.ErroPvP("não consegui ler o ranking no Tracker")
+    alvo = posicoes.get(dono)
+    rnd = random.Random(int(time.time() // 86400))
+    por_pos = sorted(((p, n) for n, p in posicoes.items() if n != dono))
+    escolhidos: list[tuple[str, int]] = []
+    for a, b, n in FAIXAS_AMOSTRA:
+        v = [(nk, p) for p, nk in por_pos if a <= p < b]
+        escolhidos += rnd.sample(v, min(n, len(v)))
+    if alvo:                                 # mais gente perto de você, onde a previsão importa
+        ja = {nk for nk, _p in escolhidos}
+        v = [(nk, p) for p, nk in por_pos if alvo / JANELA_PERTO ** 2 <= p <= alvo * JANELA_PERTO ** 2 and nk not in ja]
+        escolhidos += rnd.sample(v, min(PERTO_EXTRA, len(v)))
+    escolhidos.sort(key=lambda x: x[1])
+    d = {"ms": _agora_ms(), "ladder_ms": ladder_ms, "alvo": alvo, "posicoes": posicoes, "times": [], "jogadores": []}
+    _medir_jogadores(con, R, d, escolhidos, dono, progresso)
+    d["rivais_seus"] = _rivais_do_dono(R, d, logs or [], dono) if dono else 0
+    if not d["times"]:
+        if velha and velha.get("times"):
+            return velha
+        raise pvp.ErroPvP("a amostra do ranking veio vazia (o Tracker respondeu?)")
+    _guardar_amostra(con, d)
     return d
+
+
+def densidade(posicoes: list[int], p: int) -> dict:
+    """Quantos times da amostra há perto de uma posição (÷1,3 a ×1,3), de cada lado."""
+    abaixo = sum(1 for x in posicoes if p / JANELA_PERTO <= x < p)
+    acima = sum(1 for x in posicoes if p <= x <= p * JANELA_PERTO)
+    return {"abaixo": abaixo, "acima": acima, "baixa": min(abaixo, acima) < DENSIDADE_MIN}
+
+
+def reforcar(con, R, d: dict, dono: str, p: int, progresso=None) -> int:
+    """Previsão caiu num buraco da amostra: mede mais jogadores em volta dessa posição e guarda."""
+    if not d.get("posicoes"):
+        return 0
+    usados = set(d.get("jogadores") or [])
+    v = sorted(((nk, q) for nk, q in d["posicoes"].items()
+                if p / JANELA_PERTO <= q <= p * JANELA_PERTO and nk not in usados and nk != dono), key=lambda x: x[1])
+    if not v:
+        return 0
+    rnd = random.Random(p)
+    lista = sorted(rnd.sample(v, min(REFORCO_JOGADORES, len(v))), key=lambda x: x[1])
+    n = _medir_jogadores(con, R, d, lista, dono, progresso, rotulo=" perto da previsão")
+    d["reforco"] = d.get("reforco", 0) + n
+    if n:
+        _guardar_amostra(con, d)
+    return n
+
+
+def margem(taxas: list[float], posicoes: list[int], n: int = MARGEM_REAMOSTRAS) -> list[int]:
+    """A faixa de 80% da posição de empate, reamostrando os times da amostra (bootstrap). Cobre o acaso da
+    amostra, não a mudança do ranking ao longo da semana."""
+    k = len(taxas)
+    if k < 10:
+        return []
+    rnd = random.Random(1)
+    bs = []
+    for _ in range(n):
+        J = [rnd.randrange(k) for _ in range(k)]
+        bs.append(sim.posicao_empate([taxas[i] for i in J], [posicoes[i] for i in J]))
+    bs.sort()
+    return [bs[n // 10], bs[n - 1 - n // 10]]
+
+
+def pelo_real(logs: list[dict], comp: tuple, posicoes: dict) -> dict | None:
+    """Onde o time empata pelas lutas reais dele: vitória ou derrota contra a posição de hoje de cada rival."""
+    ys, ps = [], []
+    for L in logs:
+        if _comp(L) != comp:
+            continue
+        q = posicoes.get((L["ele"].get("nick") or "").lower())
+        if q:
+            ys.append(1.0 if L.get("venci") else 0.0)
+            ps.append(q)
+    if len(ys) < REAL_MIN_PARTIDAS:
+        return None
+    return {"empata": sim.posicao_empate(ys, ps), "margem": margem(ys, ps), "partidas": len(ys),
+            "vitorias": int(sum(ys))}
 
 
 # ---------------------------------------------------------------- candidatos da loja
@@ -553,7 +718,9 @@ def _avaliar_final(av, pos, times: list[list[dict]], progresso=None) -> list[dic
     r = av.taxas(times, None, NSIM_FINAL, (lambda a, b: progresso("medindo o rank equivalente", a, b)) if progresso else None)
     out = []
     for x in r:
-        out.append({"empata": sim.posicao_empate(x, pos), "taxa": round(sum(x) / len(x), 4)})
+        e = sim.posicao_empate(x, pos)
+        out.append({"empata": e, "taxa": round(sum(x) / len(x), 4), "margem": margem(x, pos),
+                    "perto": densidade(pos, e)})
     return out
 
 
@@ -611,7 +778,7 @@ def _hunt(con, nick_nivel: int | None, sobra: float, meus: list[dict], excluir: 
             "expira_ms": r["expira_ms"]}}
 
 
-def planejar(con, nick: str, orcamento: float, max_trocas: int = 3, progresso=None) -> dict:
+def planejar(con, nick: str, orcamento: float, max_trocas: int = 3, progresso=None, renovar: bool = False) -> dict:
     """A recomendação inteira para um orçamento (rode em thread: leva de 1 a 4 min)."""
     from analise import pokemon as analise_pokemon
     preparar(con)
@@ -629,22 +796,28 @@ def planejar(con, nick: str, orcamento: float, max_trocas: int = 3, progresso=No
     meus = meus_pokemon(con, R, nick, logs)
     if len(meus["time"]) != 5:
         raise pvp.ErroPvP("não consegui montar o seu time de 5 (escolha à mão na lista)")
-    am = amostra(con, R, nick, prog)
+    am = amostra(con, R, nick, prog, forcar=renovar, logs=logs)
+    base = [x["lut"] for x in meus["time"]]
+
+    def base_agora():
+        with sim.Avaliador([x["time"] for x in am["times"]]) as av0:
+            prog("medindo o seu time", 0, 1)
+            return sim.posicao_empate(av0.taxas([base], None, 6)[0], [x["pos"] for x in am["times"]])
+    base_p50 = base_agora()
+    if densidade([x["pos"] for x in am["times"]], base_p50)["baixa"] and \
+            reforcar(con, R, am, nick.lower(), base_p50, prog):
+        base_p50 = base_agora()
     pool = am["times"]
     if len(pool) < 20:
         raise pvp.ErroPvP("a amostra do ranking veio pequena demais (o Tracker respondeu?)")
     pos = [x["pos"] for x in pool]
     comps = analise_pokemon.comparaveis(con)
-    base = [x["lut"] for x in meus["time"]]
     cands = candidatos(con, R, orcamento, meus["anuncios_meus"], comps)
     opcoes = [{"lut": c["lut"], "preco": c["preco"], "row": c["row"]} for c in cands]
     opcoes += [{"lut": x["lut"], "preco": 0.0, "meu": True} for x in meus["reserva"]]
     por_chave = {o["lut"]["chave"]: o for o in opcoes}
     base_chaves = {x["chave"] for x in base}
     with sim.Avaliador([x["time"] for x in pool]) as av:
-        prog("medindo o seu time", 0, 1)
-        b0 = av.taxas([base], None, 6)[0]
-        base_p50 = sim.posicao_empate(b0, pos)
         bus = _Busca(av, pos, base_p50, prog)
         res = buscar(av, bus, base, opcoes, orcamento, max_trocas)
         # Os finalistas: as melhores únicas e as melhores combinações, contra a amostra inteira.
@@ -670,6 +843,7 @@ def planejar(con, nick: str, orcamento: float, max_trocas: int = 3, progresso=No
             gasto = sum(opcoes[k]["preco"] for _s, k in trocas)
             return {"tipo": rot[0], "time": _desc_time(t, por_chave, comps, base_chaves), "gasto": round(gasto),
                     "sobra": round(orcamento - gasto), "empata": a["empata"], "taxa": a["taxa"],
+                    "margem": a["margem"], "perto": a["perto"],
                     "saem": [base[s]["nome"] for s, _k in trocas],
                     "anuncios": [opcoes[k]["row"]["id"] for _s, k in trocas if not opcoes[k].get("meu")]}
         lista = [opcao(t, r, a) for t, r, a in zip(finais[1:], rotulos[1:], av_f[1:])]
@@ -705,7 +879,8 @@ def planejar(con, nick: str, orcamento: float, max_trocas: int = 3, progresso=No
                 if a2["empata"] < melhor["empata"]:
                     sobra = {"entra": _info(o["lut"], origem="seu" if o.get("meu") else "loja",
                                             anuncio=_anuncio_info(o["row"], comps) if not o.get("meu") else None),
-                             "sai": tm[s]["nome"], "preco": round(o["preco"]), "empata": a2["empata"]}
+                             "sai": tm[s]["nome"], "preco": round(o["preco"]), "empata": a2["empata"],
+                             "margem": a2["margem"]}
     hunt = _hunt(con, (perfil.get("jogador") or {}).get("nivel"), melhor["sobra"] if melhor else orcamento,
                  meus["time"] + meus["reserva"], meus["anuncios_meus"])
     d = {"nick": nick, "orcamento": orcamento, "max_trocas": max_trocas, "ms": _agora_ms(),
@@ -717,7 +892,10 @@ def planejar(con, nick: str, orcamento: float, max_trocas: int = 3, progresso=No
          "fora": [_info(x["lut"], chave=x["chave"]) for x in meus["fora"]],
          "time_manual": meus["manual"], "avisos": meus["avisos"],
          "exatos": [x["chave"] for x in meus["time"] + meus["reserva"] if x["exato"]],
-         "amostra": {"times": len(pool), "ms": am["ms"], "de": min(pos), "ate": max(pos)},
+         "amostra": {"times": len(pool), "ms": am["ms"], "de": min(pos), "ate": max(pos),
+                     "ladder_ms": am.get("ladder_ms"), "rivais_seus": am.get("rivais_seus", 0),
+                     "reforco": am.get("reforco", 0), "nova": "posicoes" in am},
+         "real": pelo_real(logs, tuple(sorted(x["sid"] for x in base)), am.get("posicoes") or {}),
          "candidatos": len(cands)}
     # O que saiu da loja desde a recomendação anterior.
     ant = con.execute("SELECT json FROM pvp_planos WHERE nick = ? ORDER BY ms DESC LIMIT 1", (nick,)).fetchone()

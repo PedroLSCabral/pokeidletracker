@@ -529,4 +529,6 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--rx-rosa); outlin
 .plj-pk .aviso { padding: 0; }
 .plj-novo { outline: 2px solid var(--sobe); background: rgba(111, 208, 138, .10); }
 .plj-op { margin-top: 10px; }
+.plj-velha { padding: 6px 10px; border-radius: 6px; background: rgba(240, 120, 100, .14); border-left: 3px solid var(--desce); }
+#plj-renovar-rot.plj-alerta { color: var(--desce); font-weight: 600; }
 #plj-corpo > .caixa, #plj-corpo > .duas-col { margin-top: 10px; }

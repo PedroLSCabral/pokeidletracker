@@ -851,10 +851,10 @@ def api_planejar(con, q: dict) -> dict:
         if orc <= 0:
             raise ValueError("ponha um orçamento em gemas")
         trocas = int(float(q.get("trocas") or 3))
-        planejar_pvp.iniciar("planejar", nick, planejar_pvp.planejar, orc, trocas)
+        planejar_pvp.iniciar("planejar", nick, planejar_pvp.planejar, orc, trocas, q.get("renovar") == "1")
     t = planejar_pvp.estado("planejar", nick)
     return {"trabalho": {k: v for k, v in t.items() if k != "resultado"},
-            "ultimo": planejar_pvp.ultimo_plano(con, nick)}
+            "ultimo": planejar_pvp.ultimo_plano(con, nick), "amostra_ms": planejar_pvp.amostra_ms(con)}
 
 
 def api_acompanhar(con, q: dict) -> dict:
