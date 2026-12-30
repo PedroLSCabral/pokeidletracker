@@ -522,3 +522,11 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--rx-rosa); outlin
 #cesta-total .tile .val, #cesta-total .tile .val .preco { font-size: 17px; }
 @media (max-width: 1250px) { .cesta-grid { grid-template-columns: 1fr; } }
 @media (max-width: 700px) { .cesta-form { grid-template-columns: 1fr 1fr; } }
+
+/* PvP: planejar time */
+.plj-time { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px; margin: 6px 0; }
+.plj-pk { padding: 5px 8px; border-radius: 6px; background: rgba(255, 255, 255, .05); font-size: 13px; }
+.plj-pk .aviso { padding: 0; }
+.plj-novo { outline: 2px solid var(--sobe); background: rgba(111, 208, 138, .10); }
+.plj-op { margin-top: 10px; }
+#plj-corpo > .caixa, #plj-corpo > .duas-col { margin-top: 10px; }

@@ -224,6 +224,24 @@
           <div id="pvp-corpo"></div>
         </div>
       </div>
+      <div class="janela" style="margin-top:12px" id="plj">
+        <div class="janela-titulo">Planejar time <span class="sub" id="plj-sub"></span></div>
+        <div class="janela-corpo">
+          <form class="pk-form" id="plj-form">
+            <label>Orçamento (gemas) <input id="plj-orc" class="campo" type="number" min="1" step="1" required placeholder="ex.: 3000"></label>
+            <label title="Quantos Pokémon a busca pode trocar de uma vez">Trocar até <select id="plj-trocas" class="campo">
+              <option value="1">1</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="5">5</option></select></label>
+            <button class="btn-primario" type="submit" id="plj-ir">Planejar</button>
+          </form>
+          <p class="explica">Usa o <b>simulador de luta</b> do painel (o tabuleiro 5 contra 5 do jogo, com autoposicionar, alcance, passivas como a chuva e o Z-Move dos anúncios) contra times reais do ranking da semana, medidos pelas partidas no Tracker. O seu time é o da última partida (nick lá em cima). A primeira vez leva uns 5 min (o painel lê o ranking devagar, 1,5 s entre pedidos); depois, de 1 a 3 min. <b>Rank equivalente</b> = a posição em que o time empata (50%) com quem está lá.</p>
+          <div id="plj-prog"></div>
+          <div id="plj-corpo"></div>
+          <div class="caixa" style="margin-top:10px" id="plj-acomp">
+            <h3>Acompanhamento do time <button type="button" class="chip" id="plj-marcar" title="Guarda agora a sua posição, PR, vitórias e derrotas e os dois times (o novo, o da última partida, e o antigo, o anterior a ele nas suas partidas). Use logo depois de trocar.">Marquei o time novo</button> <button type="button" class="chip" id="plj-atualizar">Atualizar</button></h3>
+            <div id="plj-acomp-corpo"><p class="aviso">Trocou o time? Clique em <b>Marquei o time novo</b> depois das primeiras partidas com ele. O robô junta as suas partidas a cada 20 min e aqui aparece a evolução e quantas o time antigo venceria contra os mesmos rivais.</p></div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <div class="pk-painel hidden" id="pk-padroes">

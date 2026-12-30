@@ -1581,6 +1581,179 @@ function ligarPvp() {
   $('#pvp-form').addEventListener('submit', analisarPvp);
   $('#pvp-forcar').addEventListener('click', () => analisarPvp(null, true));
   $('#pvp-corpo').addEventListener('change', (e) => { if (e.target.id === 'pvp-soloja') desenharPvp(); });
+  ligarPlanejar();
+}
+
+// ------------------------------------------------------------------ PvP: planejar time (simulador)
+const plj = { timer: null, timerAc: null, d: null };
+const fmtPos = (p) => (p >= 99999 ? 'além do último da amostra' : `#${nf(0).format(p)}`);
+const fmtXp = (v) => (v == null ? '—' : `${nf(1).format(v / 1e6)} mi/h`);
+const venceEm = (ms) => {
+  if (!ms) return '';
+  const h = (ms - Date.now()) / 3600e3;
+  return h <= 0 ? '<span class="var desce">vencido</span>' : h < 24 ? `vence em ${nf(0).format(h)} h` : `vence em ${nf(0).format(h / 24)} d`;
+};
+
+function pljPokemon(x) {
+  const a = x.anuncio;
+  const tags = [x.shiny ? '<span class="tag shiny">shiny</span>' : '', x.z ? `<span class="tag" title="Z-Move do anúncio: golpe extra de poder 1800">Z ${esc(TIPOS_PK[x.z] || x.z)}</span>` : '',
+    x.passiva ? `<span class="tag" title="Passiva da espécie no PvP">${esc(x.passiva)}</span>` : '',
+    x.chuva ? '<span class="tag" title="Ganha com a Rain Dance de um aliado (+20% de dano, −10% de recarga)">chuva</span>' : ''].join(' ');
+  let det = `<span class="aviso">Nv arena ${nf(0).format(x.nivel_arena)}`;
+  if (a) {
+    det += ` · Nv ${nf(0).format(a.nivel)} · anúncio #${a.id} · ${nf(0).format(a.preco)} gemas`;
+    det += a.justo ? ` (justo ~${nf(0).format(a.justo)}${a.caro ? ', <span class="var desce">caro</span>' : ''})` : ' (sem preço justo)';
+    det += a.expira_ms ? ` · ${venceEm(a.expira_ms)}` : '';
+  } else det += x.origem === 'seu' ? ' · seu' : '';
+  det += '</span>';
+  return `<div class="plj-pk${x.novo ? ' plj-novo' : ''}">${x.novo ? '<b>entra:</b> ' : ''}${esc(x.nome)} ${tags}<br>${det}</div>`;
+}
+
+function pljOpcao(o, hoje, titulo) {
+  const ganho = hoje && o.empata < hoje.empata ? ` <span class="var sobe">(hoje ${fmtPos(hoje.empata)})</span>` : '';
+  return `<div class="caixa plj-op"><h3>${titulo}</h3>
+    <div class="tiles">
+      <div class="tile"><div class="rot">Empata perto do</div><div class="val">${fmtPos(o.empata)}</div><div class="det">${ganho || 'rank equivalente'}</div></div>
+      <div class="tile"><div class="rot">Gasto</div><div class="val">${nf(0).format(o.gasto)}</div><div class="det">sobram ${nf(0).format(o.sobra)} gemas</div></div>
+      <div class="tile"><div class="rot">Sai do time</div><div class="val" style="font-size:15px">${esc(o.saem.join(', ') || '—')}</div><div class="det">taxa na amostra ${pct(o.taxa)}</div></div>
+    </div>
+    <div class="plj-time">${o.time.map(pljPokemon).join('')}</div>
+    ${o.anuncios.length ? '<p class="aviso">Antes de comprar, confira no jogo se o anúncio tem o selo ▼ (passou pelo leilão de banidos: bate 10% menos para sempre). O banco não guarda isso.</p>' : ''}</div>`;
+}
+
+function desenharPlanejar() {
+  const d = plj.d;
+  if (!d) return;
+  const h = d.hoje;
+  $('#plj-sub').textContent = `${d.nick} · ${nf(0).format(d.orcamento)} gemas · ${new Date(d.ms).toLocaleString('pt-BR')} · ${d.segundos} s · amostra de ${d.amostra.times} times (#${d.amostra.de} a #${nf(0).format(d.amostra.ate)})`;
+  let html = '';
+  const saiu = d.sairam_agora || [];
+  if (saiu.length) html += `<p class="aviso"><span class="var desce">Saíram da loja desde esta recomendação:</span> ${saiu.map((x) => `${esc(x.nome)} #${x.id}`).join(', ')}. Clique em <b>Recalcular</b> para refazer com a loja de agora.</p>`;
+  if ((d.sairam || []).length) html += `<p class="aviso">Desde a recomendação anterior saíram: ${d.sairam.map((x) => `${esc(x.nome)} #${x.id}`).join(', ')}.</p>`;
+  html += `<div class="caixa"><h3>Hoje: empata perto do ${fmtPos(h.empata)} <span class="aviso">(taxa ${pct(h.taxa)} na amostra; posição real ${d.rank.posicao ? '#' + nf(0).format(d.rank.posicao) : '—'})</span></h3>
+    <div class="plj-time">${h.time.map(pljPokemon).join('')}</div>
+    <p class="aviso">${d.exatos.length} dos seus com stats exatos (achei o anúncio que você comprou); os outros medidos pelas suas partidas.${d.time_manual ? ' Time escolhido à mão.' : ''}</p></div>`;
+  if (d.melhor) html += pljOpcao(d.melhor, h, `Melhor para ${nf(0).format(d.orcamento)} gemas`);
+  else html += '<div class="caixa"><h3>Nenhuma troca até esse orçamento melhora o seu time no simulador.</h3></div>';
+  const linhas = (lista) => lista.map((o) => `<tr><td class="num">${fmtPos(o.empata)}</td><td class="num">${nf(0).format(o.gasto)}</td>
+    <td style="white-space:normal">${o.time.filter((x) => x.novo).map((x) => `${esc(x.nome)}${x.shiny ? '*' : ''}${x.z ? ' Z' : ''}${x.anuncio ? ` <span class="aviso">#${x.anuncio.id} · ${nf(0).format(x.anuncio.preco)}${x.anuncio.justo ? ` (justo ~${nf(0).format(x.anuncio.justo)})` : ''}${x.anuncio.caro ? ' <span class="var desce">caro</span>' : ''} · ${venceEm(x.anuncio.expira_ms)}</span>` : ' <span class="aviso">(seu)</span>'}`).join('<br>')}</td>
+    <td style="white-space:normal">${esc(o.saem.join(', '))}</td></tr>`).join('');
+  const tab = (titulo, lista) => (lista.length ? `<div class="caixa"><h3>${titulo}</h3><div class="tabela-wrap" style="max-height:none"><table class="tabela">
+    <tr><th class="num">Empata perto do</th><th class="num">Gasto</th><th>Entra</th><th>Sai</th></tr>${linhas(lista)}</table></div></div>` : '');
+  html += `<div class="duas-col">${tab('Melhor compra única', d.unicas)}${tab('Combinações', d.combos)}</div>`;
+  // sobra e hunt
+  let sob = '';
+  if (d.sobra) {
+    const a = d.sobra.entra.anuncio;
+    sob += `<p>Próxima troca com a sobra: <b>${esc(d.sobra.entra.nome)}</b> no lugar de ${esc(d.sobra.sai)} por ${nf(0).format(d.sobra.preco)} gemas → empata perto do ${fmtPos(d.sobra.empata)}.`;
+    if (a && a.caro) sob += ` <span class="var desce">Está bem acima do preço justo (~${nf(0).format(a.justo)}): melhor guardar as gemas.</span>`;
+    else if (a && a.justo) sob += ` Preço justo ~${nf(0).format(a.justo)}.`;
+    sob += a ? ` <span class="aviso">#${a.id} · ${venceEm(a.expira_ms)}</span></p>` : '</p>';
+  } else if (d.melhor && d.melhor.sobra > 0) sob += '<p>Nada que caiba na sobra melhora mais o time: guarde as gemas.</p>';
+  const hu = d.hunt;
+  if (hu && hu.anuncio) {
+    sob += `<p>Para a <b>hunt</b> (só luta até o Nv ${nf(0).format(hu.teto)}, treinador + 5): ${esc(hu.anuncio.nome)}${hu.anuncio.shiny ? '*' : ''} Nv ${nf(0).format(hu.anuncio.nivel)} por ${nf(0).format(hu.anuncio.preco)} gemas, ${fmtXp(hu.anuncio.xp_h)}${hu.meu ? ` contra ${fmtXp(hu.meu.xp_h)} do seu melhor (${esc(hu.meu.nome)})${hu.anuncio.ganho ? `, ${nf(2).format(hu.anuncio.ganho)}×` : ''}` : ''}. <span class="aviso">#${hu.anuncio.id} · ${venceEm(hu.anuncio.expira_ms)}</span></p>`;
+  }
+  if (sob) html += `<div class="caixa"><h3>O que fazer com a sobra</h3>${sob}</div>`;
+  // seus pokémon
+  const meus = [...h.time.map((x) => ({ ...x, noTime: true })), ...d.reserva, ...d.fora.map((x) => ({ ...x, fora: true }))];
+  html += `<div class="caixa"><h3>Seus Pokémon <span class="aviso">(a reserva entra na busca de graça)</span></h3>
+    <div class="tabela-wrap" style="max-height:none"><table class="tabela"><tr><th>Usar</th><th>Pokémon</th><th>Onde</th><th></th></tr>
+    ${meus.map((x) => `<tr><td><input type="checkbox" class="plj-esc" value="${esc(x.chave)}" ${x.noTime ? 'checked' : ''} ${x.fora ? 'disabled' : ''}></td>
+      <td>${esc(x.nome)}${x.shiny ? ' <span class="tag shiny">shiny</span>' : ''}</td><td>${x.noTime ? 'time' : x.fora ? 'vendido' : 'reserva'}</td>
+      <td>${x.noTime ? '' : `<button type="button" class="chip" data-plj-acao="${x.fora ? 'volta' : 'fora'}" data-chave="${esc(x.chave)}">${x.fora ? 'Ainda tenho' : 'Vendi'}</button>`}</td></tr>`).join('')}
+    </table></div>
+    <div class="pk-form" style="margin-top:6px"><button type="button" class="chip" id="plj-usar5">Usar os 5 marcados como time</button>
+      <button type="button" class="chip" id="plj-auto">Usar o da última partida</button>
+      <label>Tenho também o anúncio # <input id="plj-add" class="campo" type="number" min="1" style="width:110px"></label><button type="button" class="chip" id="plj-add-ir">Acrescentar</button></div>
+    ${d.avisos.length ? `<p class="aviso">${d.avisos.map(esc).join('; ')}</p>` : ''}
+    <p class="aviso">Mudou algo aqui? Clique em <b>Recalcular</b>.</p></div>`;
+  $('#plj-corpo').innerHTML = html;
+  $('#plj-ir').textContent = 'Recalcular';
+}
+
+function pljProgresso(t, alvo) {
+  if (!t || t.estado !== 'rodando') { $(alvo).innerHTML = t && t.estado === 'erro' ? `<p class="aviso"><span class="var desce">Não deu:</span> ${esc(t.erro)}</p>` : ''; return; }
+  const p = t.total ? Math.round(100 * t.feito / t.total) : null;
+  const seg = Math.round((Date.now() - t.inicio_ms) / 1000);
+  $(alvo).innerHTML = `<p class="aviso">⏳ ${esc(t.etapa)}${p != null ? ` · ${p}%` : ''} · ${seg} s</p>`;
+}
+
+async function carregarPlanejar(iniciar = false) {
+  const nick = $('#pvp-nick').value.trim();
+  if (!nick) { $('#pvp-nick').reportValidity(); return; }
+  gravarLocal('pvp_nick', nick);
+  clearTimeout(plj.timer);
+  let d;
+  try {
+    const p = { nick };
+    if (iniciar) Object.assign(p, { iniciar: 1, orcamento: $('#plj-orc').value, trocas: $('#plj-trocas').value });
+    d = await api('/api/pvp/planejar', p);
+  } catch (err) { $('#plj-prog').innerHTML = `<p class="aviso">Não deu: ${esc(err.message)}</p>`; return; }
+  pljProgresso(d.trabalho, '#plj-prog');
+  if (d.ultimo && (!plj.d || d.ultimo.ms !== plj.d.ms || iniciar === false)) {
+    plj.d = d.ultimo;
+    if (!$('#plj-orc').value) $('#plj-orc').value = d.ultimo.orcamento;
+    desenharPlanejar();
+  }
+  if (d.trabalho.estado === 'rodando') plj.timer = setTimeout(() => carregarPlanejar(false), 1500);
+}
+
+function desenharAcomp(r) {
+  if (!r || !r.marco) return;
+  const m = r.marco, a = r.agora || {}, ds = r.desde;
+  let h = `<p>Desde ${new Date(m.ms).toLocaleString('pt-BR')} (${esc(r.time_novo.map((x) => x.nome + (x.shiny ? '*' : '')).join(', '))}):`;
+  if (ds) h += ` <b>${ds.vitorias}V · ${ds.derrotas}D</b> (${pct(ds.vitorias / Math.max(1, ds.vitorias + ds.derrotas))}), PR ${ds.pontos >= 0 ? '+' : ''}${nf(0).format(ds.pontos)}, posição #${nf(0).format(m.posicao)} → #${nf(0).format(a.posicao)} <span class="var ${ds.posicao >= 0 ? 'sobe' : 'desce'}">(${ds.posicao >= 0 ? 'subiu' : 'caiu'} ${nf(0).format(Math.abs(ds.posicao))})</span>`;
+  h += '.</p>';
+  const c = r.comparativo;
+  if (c) {
+    h += `<p>Nas ${c.partidas} partidas do time novo guardadas, ele venceu <b>${c.venceu}</b>${c.novo_simulado != null ? ` (o simulador previa ${nf(1).format(c.novo_simulado)})` : ''}. O <b>time antigo</b>, contra esses mesmos rivais, venceria <b>${nf(1).format(c.antigo_venceria)}</b> <span class="aviso">(calibrado pelas ${c.calibracao.partidas} partidas reais dele: ${c.calibracao.reais} vitórias reais contra ${nf(1).format(c.calibracao.simuladas)} simuladas; sem calibrar, ${nf(1).format(c.antigo_cru)})</span>.</p>`;
+    if (c.rivais_mais_fortes) h += `<p class="aviso"><span class="var desce">Os rivais ficaram mais fortes:</span> vida média dos times rivais ${nf(0).format(c.vida_rivais.antigo)} → ${nf(0).format(c.vida_rivais.novo)}, nível de arena ${c.nivel_rivais.antigo} → ${c.nivel_rivais.novo}. Parte da diferença é isso, não o time.</p>`;
+  } else if (r.aviso) h += `<p class="aviso">${esc(r.aviso)}</p>`;
+  if ((r.serie || []).length > 1) {
+    h += `<div class="tabela-wrap" style="max-height:220px"><table class="tabela"><tr><th>Quando</th><th class="num">Posição</th><th class="num">PR</th><th class="num">V · D</th></tr>
+      ${r.serie.slice().reverse().map((s) => `<tr><td>${new Date(s.ms).toLocaleString('pt-BR')}</td><td class="num">#${nf(0).format(s.posicao)}</td><td class="num">${nf(0).format(s.pontos)}</td><td class="num">${s.vitorias - m.vitorias} · ${s.derrotas - m.derrotas}</td></tr>`).join('')}</table></div>`;
+  }
+  $('#plj-acomp-corpo').innerHTML = h;
+}
+
+async function carregarAcomp(iniciar = false) {
+  const nick = $('#pvp-nick').value.trim();
+  if (!nick) return;
+  clearTimeout(plj.timerAc);
+  let d;
+  try { d = await api('/api/pvp/acompanhar', { nick, iniciar: iniciar ? 1 : '' }); } catch (err) { $('#plj-acomp-corpo').innerHTML = `<p class="aviso">Não deu: ${esc(err.message)}</p>`; return; }
+  if (d.resultado) desenharAcomp(d.resultado);
+  const t = d.trabalho;
+  if (t.estado === 'rodando') {
+    if (!d.resultado) pljProgresso(t, '#plj-acomp-corpo');
+    plj.timerAc = setTimeout(() => carregarAcomp(false), 2000);
+  } else if (t.estado === 'erro') $('#plj-acomp-corpo').insertAdjacentHTML('beforeend', `<p class="aviso">Não deu: ${esc(t.erro)}</p>`);
+  else if (!d.resultado && d.tem_marco && !iniciar && t.estado === 'parado') carregarAcomp(true);
+}
+
+function ligarPlanejar() {
+  $('#plj-form').addEventListener('submit', (e) => { e.preventDefault(); carregarPlanejar(true); });
+  $('#plj-atualizar').addEventListener('click', () => carregarAcomp(true));
+  $('#plj-marcar').addEventListener('click', async () => {
+    const nick = $('#pvp-nick').value.trim();
+    if (!nick) { $('#pvp-nick').reportValidity(); return; }
+    try { await postar('/api/pvp/planejar/marcar', { nick }); } catch (err) { $('#plj-acomp-corpo').innerHTML = `<p class="aviso">Não deu: ${esc(err.message)}</p>`; return; }
+    $('#plj-acomp-corpo').innerHTML = '<p class="aviso">⏳ Guardando o ponto de partida…</p>';
+    carregarAcomp(false);
+  });
+  $('#plj-corpo').addEventListener('click', async (e) => {
+    const nick = $('#pvp-nick').value.trim();
+    const b = e.target.closest('button');
+    if (!b || !nick) return;
+    let corpo = null;
+    if (b.dataset.pljAcao) corpo = { nick, acao: b.dataset.pljAcao, chave: b.dataset.chave };
+    else if (b.id === 'plj-usar5') corpo = { nick, acao: 'time', chaves: $$('.plj-esc:checked').map((x) => x.value) };
+    else if (b.id === 'plj-auto') corpo = { nick, acao: 'auto' };
+    else if (b.id === 'plj-add-ir') corpo = { nick, acao: 'add', anuncio: $('#plj-add').value };
+    if (!corpo) return;
+    try { await postar('/api/pvp/planejar/meus', corpo); b.textContent = 'feito ✓'; } catch (err) { alert(err.message); }
+  });
 }
 
 // ------------------------------------------------------------------ pokémon (Fase 4)
@@ -1644,6 +1817,7 @@ function mostrarSubPk(sub) {
   if (sub === 'padroes') carregarPadroesPk();
   if (sub === 'vendas') carregarPokemon();
   if (sub === 'pvp' && !estado.pvp && $('#pvp-nick').value.trim()) analisarPvp();
+  if (sub === 'pvp' && !plj.carregado && $('#pvp-nick').value.trim()) { plj.carregado = true; carregarPlanejar(false); carregarAcomp(false); }
   if (sub === 'evolucao') carregarEspeciesPk();
 }
 

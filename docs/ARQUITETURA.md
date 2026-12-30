@@ -71,7 +71,9 @@ pokeidletracker/
 │  │  ├─ precificar.py      preço de venda de um Pokémon (rápido/normal/paciente) e até que nível vale evoluir/subir
 │  │  ├─ arena.py           força no PvP (⚔ do PvP, duelo 1×1 do jogo) e se vale evoluir um Pokémon para o PvP
 │  │  ├─ prey.py            Prey: qual dos 9 da cartela rende mais XP/h para o Pokémon que está upando
-│  │  └─ pvp.py             aba PvP (Tracker público do jogo)
+│  │  ├─ pvp.py             aba PvP (Tracker público do jogo)
+│  │  ├─ simulador_pvp.py   simulador da luta 5×5 do ranqueado, medição dos stats pelo log da partida e rank equivalente
+│  │  └─ planejar_pvp.py    "Planejar time": melhor compra para um orçamento, sobra, hunt e acompanhamento do time novo
 │  └─ web/                  a página do painel
 │     ├─ index.html         estrutura das abas e janelas
 │     ├─ app.js             toda a lógica da página (uma seção por aba)
@@ -153,7 +155,7 @@ inicialização com o Windows. Se for preciso mover, rode `python src/bandeja.py
   - **`conta`:** o jeito antigo, abaixo (`sessao()`, com nick e token).
   - **sem `conexao`:** com token, usa a conta e escuta a extensão ao mesmo tempo. Quando uma aba liga, `_conta_ou_extensao()` larga a conta, grava `"conexao": "extensao"` e não volta mais para a conta (ela pode estar aberta no Idle Deck agora, e entrar com ela derrubaria a aba). Sem token, é `extensao`.
 - **Sessão contínua** (`sessao()`, modo conta): conecta em `wss://pokeidle.io`, manda `hello`, espera o `welcome` e **fica conectado**. Os dois modos terminam em `trabalhar()`. A cada volta do laço:
-  1. `tarefas_locais()`: os nomes dos itens (1 vez por dia), a poda da vitrine (1 vez por hora), a pré-carga do PvP (a cada 6 h, numa thread) e o catálogo de espécies do jogo com o ritmo das hunts (1 vez por dia, numa thread, `caca.baixar_ritmo` e `caca.baixar_catalogo`).
+  1. `tarefas_locais()`: os nomes dos itens (1 vez por dia), a poda da vitrine (1 vez por hora), a pré-carga do PvP (a cada 6 h, numa thread), a coleta das suas partidas do PvP para o acompanhamento do "Planejar time" (a cada 20 min, numa thread, `_partidas_pvp` → `planejar_pvp.coletar_do_robo`, só depois de um "Marquei o time novo") e o catálogo de espécies do jogo com o ritmo das hunts (1 vez por dia, numa thread, `caca.baixar_ritmo` e `caca.baixar_catalogo`).
   2. Vê o que está na hora (`proximas_tarefas()`): o export (quando o jogo libera), a vitrine (a cada minuto) e a loja de Pokémon (a cada 3 h).
   3. Faz cada uma: `pedir_export()`, `ler_vitrine()`, `varrer_loja_pokemon()`. Depois, `checar_alertas()`.
   4. Dorme até a próxima tarefa (no mínimo 1 s, no máximo 10 min), acordando na hora se a conexão cair (`Sessao.dormir`). No modo conta, um ping a cada 25 s mantém a conexão viva.
@@ -242,6 +244,11 @@ colunas novas entram com `ALTER TABLE` dentro de `importer.connect()`.
 | `alertas_regras` | sinais | Regras de alerta: `tipo` (oportunidade, abaixo, acima, variacao), `item` (NULL para qualquer item), `moeda`, `valor`, `ativo`. |
 | `alertas_log` | sinais | Alertas disparados: `regra_id`, `item`, `moeda`, `valor`, `msg`, `ms`, `canais`. |
 | `pvp_cache` | pvp | Respostas do Tracker: `chave` (rota + parâmetros), `ms` e `json`. |
+| `pvp_meus` | planejar_pvp | Seus Pokémon editados à mão: `nick`, `chave` (espécie + shiny, ou `anuncio:<id>`), `anuncio_id`, `fora` (vendeu), `no_time` (escolhido para o time) e `ms`. |
+| `pvp_marcos` | planejar_pvp | Ponto de partida de um time novo ("Marquei o time novo"): `nick`, `ms`, posição, pontos, vitórias, derrotas, `desde_em` (a partida mais nova antes do marco), `time_novo` e `time_antigo` (JSON dos lutadores) e `antigo_em`. |
+| `pvp_placar` | planejar_pvp | Retratos do seu placar no ranking depois do marco (posição, pontos, vitórias, derrotas), para a evolução. |
+| `pvp_planos` | planejar_pvp | Cada plano calculado: `nick`, `ms`, `orcamento` e `json` (o resultado inteiro, para marcar o que saiu da loja depois). |
+| `pvp_amostra` | planejar_pvp | Amostra de times do ladder (rivais medidos, com a posição de cada um): `ms` e `json`; vale 24 h. |
 
 **Chaves da tabela `coleta`** (todas em ms, gravadas por `coletor.put` e lidas por `coletor.get`):
 
@@ -258,6 +265,7 @@ colunas novas entram com `ALTER TABLE` dentro de `importer.connect()`.
 | `pokemon_parcial` | varrer_loja_pokemon (lojapk.salvar_parcial) | Andamento (JSON) de uma leitura da loja que ainda não terminou, para continuar de onde parou |
 | `pokemon_pedido_em` | lojapk.pedir_leitura (botão "Atualizar loja") | Pedido de varredura fora da agenda; vale enquanto for mais novo que `pokemon_tentativa_em` |
 | `pvp_meta_em` | robo.tarefas_locais | Última pré-carga do PvP |
+| `pvp_partidas_em` | robo.tarefas_locais | Última coleta das suas partidas do PvP para o acompanhamento do "Planejar time" |
 | `catalogo_jogo_em` | robo.tarefas_locais | Último catálogo de espécies do jogo baixado (para o XP/h) |
 
 ---
@@ -352,6 +360,10 @@ Todas as rotas GET aceitam `moeda=gems|coins` (o padrão é gems).
 | `GET /api/pk/evolucao/pvp?` (a mesma ficha de `/api/pk/evolucao`, + `&treinador=&nick=&faixa=&forcar=`) | `api_evolucao_pvp` → `evolucao.analisar` (alvo Nv 150 se o Pokémon está abaixo) + `arena.avaliar` | Vale evoluir para o PvP: a forma de agora e cada evolução final com o ⚔ do PvP, a nota de PvP para o seu time (`pvp._pontuar`), a taxa no meta, os duelos contra as suas ameaças, o tempo até poder levar ao ranqueado, os anúncios dela já pronta e o `veredito` (`vale`, `melhora_fora`, `igual`, `nao`); `melhor` é o índice do melhor caminho. Sem `nick`, só o meta da faixa (padrão `alto`) |
 | `GET /api/pk/especies` | `evolucao.especies` | Espécies do catálogo (com arte, sem mega) para o formulário, com `evolui` |
 | `GET /api/pvp?nick=&faixa=&orcamento=&moeda=&forcar=` | `pvp.analisar` | Aba PvP inteira. `forcar=1` relê o seu perfil e o meta sem esperar o cache |
+| `GET /api/pvp/planejar?nick=` (+ `&iniciar=1&orcamento=&trocas=`) | `api_planejar` → `planejar_pvp.planejar` (numa thread) | Sem `iniciar`: o andamento do cálculo (`trabalho`: etapa, feito, total, erro) e o último plano guardado (`ultimo`, com `sairam_agora`: anúncios do plano que saíram da loja desde então). Com `iniciar=1`: começa o cálculo para o orçamento em gemas e até `trocas` (1–5) trocas |
+| `GET /api/pvp/acompanhar?nick=` (+ `&iniciar=1`) | `api_acompanhar` → `planejar_pvp.acompanhar` (numa thread) | Acompanhamento do time novo desde o marco: evolução da posição e dos pontos, vitórias e derrotas do time novo e quantas o time antigo venceria contra os mesmos rivais (calibrado), com o aviso de rivais mais fortes |
+| `POST /api/pvp/planejar/meus` | `planejar_pvp.ajustar_meus` | {nick, acao: `add` (com `anuncio`), `fora`/`volta` (com `chave`), `time` (com `chaves`, 5), `auto`}: edita à mão os seus Pokémon |
+| `POST /api/pvp/planejar/marcar` | `post_marcar` → `planejar_pvp.marcar` e depois `acompanhar` (numa thread) | {nick}: grava o marco do time novo (posição, PR, W/L, hora, time antigo e novo) |
 | `GET /api/status` | `api_status` → `coletor.status` | Estado da coleta e as últimas linhas do log |
 | `POST /api/regras` | `post_regra` | Cria uma regra {tipo, item, moeda, valor} |
 | `POST /api/regras/apagar`, `/api/regras/alternar` | `post_regra_acao` | {id} |
@@ -537,6 +549,23 @@ Constantes de caminho: `SRC`, `RAIZ`, `CONFIG`, `DADOS`, `BANCO`, `LOG_ROBO`, `A
   - `_resumo_meta` traz os mais usados, a melhor taxa e os times do topo.
 - **`pesos_especies(con, faixa, nick)`:** uma nota de 0 a 1 por espécie, para o objetivo `pvp` da busca.
 
+### `analise/simulador_pvp.py` (luta 5×5 do ranqueado)
+Cópia em Python puro do simulador da análise de PvP (o mesmo resultado, dentro do ruído, da versão em Rust: 0,762 contra 0,766 de média em 29 confrontos × 400 lutas; 5 a 8 ms por luta).
+- **Regras:** `baixar_regras()` baixa de `pokeidle.io/shared/` os alcances, as passivas, as megas e os golpes especiais e grava `data/jogo/pvp-regras.json` (vale 24 h). `regras()` devolve a `Regras` em cache; sem o arquivo nem rede, `SemRegras` (vira 400 no painel).
+- **Lutador:** `lutador(R, sid, nivel_arena, stats, iv_spd, z, hp18, ...)` monta o dicionário da luta (nível de arena `150·(n/150)^0,45` acima de 150, cooldown pelo IV de velocidade, alcance, passiva, até 16 golpes e o Z-Move de 1800 de poder a cada 60 s). `lutador_do_anuncio(R, row)` faz o mesmo de uma linha de `pk_anuncios`.
+- **Medição:** `medir_partida(R, log, fixos)` tira os stats dos dois times do log golpe a golpe do Tracker (regressão em log, com a base da espécie como prior e o HP exato do log; `fixos` prende os stats já conhecidos).
+- **Luta:** `autoposicionar`, `luta(A, B, pa, pb, semente)` (30 casas por lado, ticks de 250 ms, alvo e movimento como no jogo, passivas como a chuva: +20% de dano e −10% de cooldown para BST ≤ 500 sem mega; fim no wipe ou em 300 s) e `taxa(A, B, nsim)`.
+- **Muitas lutas:** `Avaliador(rivais, processos)` reparte em processos (`ProcessPoolExecutor`; os rivais passam uma vez no `initializer`) a partir de 3000 lutas; abaixo disso, ou se o pool falhar, roda na hora.
+- **Rank:** `posicao_empate(taxas, posicoes)` ajusta uma logística da vitória contra log(posição) e devolve a posição em que o time empata (50%). `vies(previsto, real)` e `calibrar(p, c)` corrigem o simulado pelo real (viés em logit).
+
+### `analise/planejar_pvp.py` ("Planejar time", aba PvP)
+- **Seus Pokémon:** `coletar_partidas` lê `partidas` e cada `partida?em=` pelo cache de `pvp.tracker` (1,5 s entre pedidos; partidas valem 30 dias). `meus_pokemon` mede cada espécie em até 4 logs e casa com o anúncio de `pk_anuncios` da mesma espécie e shiny, HP por nível a 0,15% e stats mais perto dos medidos (o anúncio dá a ficha exata). Cinco marcados à mão em `pvp_meus` viram o time; `ajustar_meus` edita.
+- **Amostra:** `amostra` mede ~130 times de 12 páginas do ladder (4 jogadores por página, 2 partidas cada) e guarda em `pvp_amostra` por 24 h (a primeira vez leva ~4 min).
+- **Busca:** `candidatos` pega os anúncios ativos em gemas, Nv ≥ 150 com stats, até o orçamento, na fronteira de Pareto por espécie e Z-Move; `buscar` testa cada um em cada vaga (triagem com os 36 rivais mais perto da sua posição, pesados por uma gaussiana em log da posição), confere os 60 melhores e monta combinações de até 5 trocas em feixe. `_avaliar_final` dá o rank equivalente de cada opção contra a amostra inteira.
+- **Resultado (`planejar`):** hoje, a melhor opção, as melhores trocas únicas e combinações (time, gasto, sobra, rank equivalente, preço contra o justo de `precificar`, vencimento e o aviso do selo ▼), a próxima troca com a sobra (marcada `caro` acima de 1,3× o justo), a alternativa de hunt (`_hunt`: o anúncio com mais XP/h que o seu melhor de caça, pelo `caca`, respeitando nível do treinador + 5) e `sairam` (anúncios do plano anterior que sumiram). Grava em `pvp_planos`.
+- **Acompanhamento:** `marcar` grava o marco (`pvp_marcos`) com o time antigo (das partidas antes da troca) e o novo; `acompanhar` junta a evolução do placar (`pvp_placar`), o W/L do time novo e simula o time antigo contra os mesmos rivais, com o viés calibrado nas partidas reais dele, avisando quando os rivais ficaram mais fortes (vida > 5% maior).
+- **Trabalhos:** `iniciar(tipo, nick, fn, ..., antes=)` roda numa thread com conexão própria, um por tipo e nick; as simulações esperam a vez umas das outras (`_cpu`, elas já usam todos os núcleos), mas o `antes` (o marco) grava na hora. `estado(tipo, nick)` dá etapa, progresso, erro e resultado.
+
 ---
 
 ## 9. A página (`src/web/`)
@@ -566,6 +595,7 @@ Constantes de caminho: `SRC`, `RAIZ`, `CONFIG`, `DADOS`, `BANCO`, `LOG_ROBO`, `A
   - **sinais:** `carregarSinais`, `desenharSinais`, `ligarSinais`; `postar()` para os POST;
   - **aviso sonoro:** `checarAlertasNovos` (polling), `tocar` (WebAudio), `mostrarAviso`;
   - **PvP:** `analisarPvp(e, forcar)` (o botão `#pvp-forcar` manda `forcar=1`), `desenharPvp`, `ligarPvp`, `haQuanto`. O nick fica no `localStorage` (`pvp_nick`);
+  - **Planejar time** (janela `#plj` na aba PvP): `carregarPlanejar(iniciar)` (consulta `/api/pvp/planejar` a cada 1,5 s enquanto calcula), `pljProgresso`, `desenharPlanejar`, `pljOpcao`, `pljPokemon`, `ligarPlanejar` (orçamento, trocas, Recalcular e os botões dos seus Pokémon: Vendi, Ainda tenho, Usar os 5 marcados, Usar o da última partida, Acrescentar anúncio #); acompanhamento em `#plj-acomp`: `carregarAcomp(iniciar)` (a cada 2 s enquanto calcula), `desenharAcomp`, botões `#plj-marcar` ("Marquei o time novo") e `#plj-atualizar`;
   - **pokémon:** `mostrarSubPk`, `buscarPk`, `carregarPadroesPk`, `carregarPokemon`, `ligarPokemon`; o botão `#pkb-atualizar` ("Atualizar loja") chama `acompanharLojaPk(true)`, que pede a leitura, mostra o progresso em `#pkb-loja` (consulta `/api/pk/loja` a cada 5 s lendo, 15 s esperando) e refaz a busca quando a varredura nova é gravada;
   - **análise com evolução:** `lerFichaJogo` (lê a ficha que o jogo copia, "# Nome — ficha do PokeIdle": espécie com o número, shiny, nível, potência, qualidade, nota, poder e a tabela de stats; um "+N" na coluna da base marca refino) e `colarFicha` (preenche o formulário e analisa, mandando os stats da ficha em `st_*`; mexer no formulário descarta a ficha colada, `fichaColada`), `fichaSimulada` (o botão **Copiar ficha simulada** de cada evolução final, `[data-copiar-ficha]`: a ficha da forma final no nível do campo ao lado, `[data-nivel-ficha]`, montada na página por `formaNoNivel` com os `fatores` e o `score` que a análise devolve, no mesmo modelo que o jogo copia, com `percentilQualidade` do jogo; `lerFichaJogo` lê de volta), `carregarEspeciesPk` (o `datalist` das espécies, carregado ao abrir a sub-aba), `analisarEvolucao(e, anuncio)`, `desenharEvolucao`, `ligarEvolucao`. A precificação (`precificacao` da mesma resposta) entra por `htmlPrecosVenda` (rápido/normal/paciente por moeda, com a concorrência) e `htmlVale` (o veredito e a tabela do valor em cada nível, com a linha do melhor ponto em `.pkv-melhor`); o campo **Sua hora vale** (`#pke-hora`, lembrado em `pk_valor_hora`) manda `valor_hora`. O botão `[data-evoluir]` de cada linha da busca abre a sub-aba com a ficha do anúncio e a copia para o formulário. Depois de desenhar, `carregarPvpEvolucao` pede `/api/pk/evolucao/pvp` com o `pvp_nick` salvo e preenche a caixa `#pke-pvp` ("Vale evoluir para o PvP?", `htmlPvpEvolucao`, com o botão Atualizar que manda `forcar=1`); `pedidoPvpEvol` descarta respostas de uma análise antiga;
   - **status e navegação:** `carregarStatus`, `mostrarAba`, `ligar()` (liga todos os eventos) e `iniciar()` (carga inicial e os timers de 1 e 5 min).
@@ -617,6 +647,8 @@ robô atualiza o token sozinho quando o jogo manda `sessao.renovada`.
 | Loja de Pokémon | a cada 3 h, 1 s entre páginas, tentativa que falha espera 30 min; o "Atualizar loja" adianta, no máximo uma a cada 15 min | lojapk / robo |
 | Nomes de itens | 1 vez por dia | `coletor.ITENS_A_CADA_MS` |
 | Pré-carga do PvP | a cada 6 h | `robo.PVP_META_A_CADA_MS` |
+| Suas partidas do PvP (acompanhamento do "Planejar time") | a cada 20 min, pelo cache do Tracker | `planejar_pvp.COLETA_A_CADA_MS` |
+| Amostra de times do ladder / regras da luta | 24 h / 24 h | `planejar_pvp.AMOSTRA_TTL_S` / `simulador_pvp` |
 | Catálogo de espécies do jogo (XP/h) | 1 vez por dia, 1 s entre arquivos; falhou, tenta em 1 h | `robo.CATALOGO_A_CADA_MS` |
 | Hunts e constantes de caça | a cada login (vêm no `welcome`) | `caca.guardar_welcome` |
 | Ritmo das hunts (segundos por abate de cada mapa, da calculadora) | 1 vez por dia, junto do catálogo; falhou, fica o anterior | `caca.baixar_ritmo` |

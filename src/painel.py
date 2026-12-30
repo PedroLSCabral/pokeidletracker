@@ -26,6 +26,8 @@ import caminhos  # noqa: E402
 import notificar  # noqa: E402
 from analise import pokemon as analise_pokemon  # noqa: E402
 from analise import arena, caca, evolucao, precificar, prey, pvp, sinais, venda  # noqa: E402
+from analise import planejar_pvp  # noqa: E402
+from analise import simulador_pvp  # noqa: E402
 from coleta import coletor, importer, lojapk  # noqa: E402
 
 HOST, PORT = "127.0.0.1", 8770
@@ -838,6 +840,49 @@ def api_status(con) -> dict:
     return st
 
 
+def api_planejar(con, q: dict) -> dict:
+    """Planejar time (aba PvP): com `iniciar=1` começa a busca numa thread; sem, devolve o andamento e a última
+    recomendação guardada (com o que saiu da loja desde ela)."""
+    nick = q.get("nick", "").strip()[:20]
+    if not nick:
+        raise ValueError("falta o nick")
+    if q.get("iniciar") == "1":
+        orc = float(q.get("orcamento") or 0)
+        if orc <= 0:
+            raise ValueError("ponha um orçamento em gemas")
+        trocas = int(float(q.get("trocas") or 3))
+        planejar_pvp.iniciar("planejar", nick, planejar_pvp.planejar, orc, trocas)
+    t = planejar_pvp.estado("planejar", nick)
+    return {"trabalho": {k: v for k, v in t.items() if k != "resultado"},
+            "ultimo": planejar_pvp.ultimo_plano(con, nick)}
+
+
+def api_acompanhar(con, q: dict) -> dict:
+    """Acompanhamento do time novo: com `iniciar=1` lê as partidas novas e refaz o comparativo numa thread."""
+    nick = q.get("nick", "").strip()[:20]
+    if not nick:
+        raise ValueError("falta o nick")
+    if q.get("iniciar") == "1":
+        planejar_pvp.iniciar("acompanhar", nick, planejar_pvp.acompanhar)
+    t = planejar_pvp.estado("acompanhar", nick)
+    m = planejar_pvp.estado("marcar", nick)
+    # o resultado mais novo entre "atualizar" e "marquei o time novo" (que também acompanha no fim)
+    feitos = [x for x in (t, m) if x.get("estado") == "pronto"]
+    res = max(feitos, key=lambda x: x.get("fim_ms") or 0)["resultado"] if feitos else None
+    rodando = next((x for x in (m, t) if x.get("estado") == "rodando"), None) or \
+        next((x for x in (m, t) if x.get("estado") == "erro" and (x.get("inicio_ms") or 0) >= max(
+            (y.get("inicio_ms") or 0) for y in (m, t))), None) or t
+    return {"trabalho": {k: v for k, v in rodando.items() if k != "resultado"}, "resultado": res,
+            "tem_marco": planejar_pvp.tem_marco(con, nick)}
+
+
+def post_marcar(_con, b: dict) -> dict:
+    nick = str(b.get("nick") or "").strip()[:20]
+    if not nick:
+        raise ValueError("falta o nick")
+    return planejar_pvp.iniciar("marcar", nick, planejar_pvp.acompanhar, antes=planejar_pvp.marcar)
+
+
 def post_prey(_con, corpo):
     """A recomendação do Prey (extensão `extensao-prey/`): o Pokémon, o treinador, a hunt e as cartelas de hoje."""
     if not isinstance(corpo, dict):
@@ -926,12 +971,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(pvp.analisar(con, q.get("nick", "")[:20], q.get("faixa", "")[:12], orc,
                                                    q.get("moeda") if q.get("moeda") in ("gems", "coins") else "gems",
                                                    forcar=q.get("forcar") == "1"))
+                if url.path == "/api/pvp/planejar":
+                    return self._json(api_planejar(con, q))
+                if url.path == "/api/pvp/acompanhar":
+                    return self._json(api_acompanhar(con, q))
                 if url.path == "/api/venda":
                     return self._json(api_venda(con, q.get("nome", "").strip()[:80], min(max(int(q.get("qtd", 1) or 1), 1), 1_000_000)))
                 if url.path == "/api/alertas/novos":
                     return self._json(api_alertas_novos(con, int(q.get("desde", -1))))
                 return self._json({"erro": "rota desconhecida"}, 404)
-            except (pvp.ErroPvP, ValueError, caca.SemDados) as e:
+            except (pvp.ErroPvP, ValueError, caca.SemDados, simulador_pvp.SemRegras) as e:
                 return self._json({"erro": str(e)}, 400)
             except Exception as e:
                 return self._json({"erro": repr(e)}, 500)
@@ -951,6 +1000,8 @@ class Handler(BaseHTTPRequestHandler):
                  "/api/alertas/testar": post_testar,
                  "/api/prey": post_prey,
                  "/api/cesta": post_cesta,
+                 "/api/pvp/planejar/meus": planejar_pvp.ajustar_meus,
+                 "/api/pvp/planejar/marcar": post_marcar,
                  "/api/pk/loja/atualizar": lambda c, b: lojapk.pedir_leitura(c, _agora_robo())}
         fn = rotas.get(urlparse(self.path).path)
         if not fn:

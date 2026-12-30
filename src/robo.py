@@ -43,7 +43,7 @@ import websockets
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import caminhos  # noqa: E402
 import notificar  # noqa: E402
-from analise import caca, pvp, sinais  # noqa: E402
+from analise import caca, planejar_pvp, pvp, sinais  # noqa: E402
 from coleta import coletor, importer, lojapk  # noqa: E402
 
 MAX_ALERTAS_SEPARADOS = 5   # acima disso, o resto vai junto numa mensagem só
@@ -339,6 +339,9 @@ def tarefas_locais(con) -> None:
     if t - coletor.get(con, "pvp_meta_em") >= PVP_META_A_CADA_MS:
         coletor.put(con, pvp_meta_em=t)
         threading.Thread(target=_precarregar_pvp, name="pvp-meta", daemon=True).start()
+    if t - coletor.get(con, "pvp_partidas_em") >= planejar_pvp.COLETA_A_CADA_MS:
+        coletor.put(con, pvp_partidas_em=t)
+        threading.Thread(target=_partidas_pvp, name="pvp-partidas", daemon=True).start()
     if t - coletor.get(con, "catalogo_jogo_em") >= CATALOGO_A_CADA_MS:
         coletor.put(con, catalogo_jogo_em=t)
         threading.Thread(target=_baixar_catalogo, name="catalogo-jogo", daemon=True).start()
@@ -374,6 +377,20 @@ def _precarregar_pvp() -> None:
         log("PvP: meta e times do topo atualizados (Tracker do jogo)")
     except Exception as e:
         log(f"PvP: pré-carga do meta falhou: {e!r}")
+    finally:
+        con.close()
+
+
+def _partidas_pvp() -> None:
+    """Quem marcou um time novo no "Planejar time": junta as partidas dele (o Tracker só mostra as 20 últimas,
+    ~40 min de jogo) e um retrato do rank, para o acompanhamento e o comparativo com o time antigo."""
+    con = importer.connect()
+    try:
+        r = planejar_pvp.coletar_do_robo(con)
+        if r:
+            log(f"PvP: acompanhamento do time ({r})")
+    except Exception as e:
+        log(f"PvP: coleta das partidas falhou: {e!r}")
     finally:
         con.close()
 

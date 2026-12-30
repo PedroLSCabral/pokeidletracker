@@ -25,6 +25,7 @@ revenda, alertas, botão vender, Pokémon e PvP. A bandeja do Windows mantém os
 | Preço justo e busca de Pokémon | `src/analise/pokemon.py` |
 | XP por hora de caça (motor rápido) | `src/analise/caca.py` |
 | PvP (Tracker público) | `src/analise/pvp.py` |
+| Planejar time do PvP (simulador 5×5, melhor compra, acompanhamento) | `src/analise/planejar_pvp.py`, `src/analise/simulador_pvp.py` |
 | Rotas da API | `src/painel.py` (`Handler.do_GET`/`do_POST`) |
 | Página (abas, janelas, estilos) | `src/web/index.html`, `app.js`, `app.css` |
 | Ícone da bandeja e supervisão | `src/bandeja.py` |
